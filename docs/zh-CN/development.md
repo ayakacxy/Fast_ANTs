@@ -6,23 +6,28 @@
 
 ```bash
 python -m pip install -e '.[test,build]'
+# 可选 Metal 依赖：
+python -m pip install -e '.[metal]'
+# 可选 CUDA 依赖（CUDA 12.x；CUDA 13.x 请用 .[cuda13]）：
+python -m pip install -e '.[cuda]'
 ```
 
-项目使用 NumPy 管理数组，NiBabel 读写图像，Numba 编译 CPU 算子，MLX 调度自定义 Metal 内核。conda 环境见[安装说明](installation.md)，模块划分见[代码结构](architecture.md)。
-
-CUDA 内核位于 `backends/cuda`。CUDA 12.x 选择 `cuda`，CUDA 13.x 选择 `cuda13`。通过 `--suite cuda` 运行 CUDA 测试，直接调用测试时设置 `FAST_ANTS_TEST_CUDA=1`。
+项目使用 NumPy 管理数组、NiBabel 读写图像、Numba 编译 CPU 内核、MLX 调度 Metal 内核、CuPy 调度 CUDA 内核。conda 环境配置见[安装说明](installation.md)，源码结构见[代码结构](architecture.md)。
 
 ## 添加或修改算子
 
-将实现放在对应后端和配准阶段中。共用的图像类型、配置和主机端计算放在 `core` 或 `pipeline`。明确指定数组的数据类型，并说明数组布局、单位、插值方法及图像外采样的处理方式。
+将后端相关实现放入对应的后端与阶段目录，共用的图像类型、配置和主机端优化器留在 `core` 或 `pipeline`。请显式指定数组 dtype，并写明数组布局、物理单位、插值规则及越界处理方式。
 
-CPU 算子应使用 Numba 的 nopython 模式编译。将互不依赖的任务并行执行，并采用数值稳定的规约顺序。Metal 和 CUDA 实现应尽量让中间数组保留在 GPU 上，合并相关操作并复用缓冲区，回传数据以少量控制参数和最终结果为主。已有实现见[优化实现](optimizations.md)。
+- **CPU**：核心循环使用 Numba `nopython` 模式编译，并行处理独立任务，并以确定且数值稳定的顺序合并规约结果。
+- **GPU（Metal / CUDA）**：中间数组尽量常驻显存，融合相邻步骤、复用缓冲区，主机端仅回读少量控制量与最终结果。
+- **缓冲区所有权**：配准内部可按调用或金字塔层级复用工作区，但返回给调用方或传入回调的数组必须是独立副本。
+- **延迟导入 GPU 库**：保持 CPU 模块在不安装 MLX 或 CuPy 时可正常导入，日志输出不引入额外 GPU 同步。
 
-工作区由一次配准或一个金字塔层级管理。返回数组不能与后续迭代会覆盖的缓冲区混用，回调中保留的数据也需要独立处理。CPU 模块不应依赖 MLX 或 CuPy；新增日志应直接使用已计算的数值。
+现有实现模式见[优化实现](optimizations.md)。
 
 ## 测试
 
-通过测试运行器选择分组或单个文件：
+使用测试运行器按分组或文件名执行测试：
 
 ```bash
 python -B scripts/maintenance/run_tests.py --suite contracts
@@ -31,31 +36,29 @@ python -B scripts/maintenance/run_tests.py --suite cpu-fp32 --pattern test_gauss
 python -B scripts/maintenance/run_tests.py --suite cpu --list
 ```
 
-默认 `cpu` 包含基础功能、接口、FP64 和 FP32 测试。在支持 Metal 的机器上显式选择 GPU 测试：
+默认 `cpu` 测试组包含基础功能、接口、FP64 和 FP32 测试。GPU 测试组在对应硬件上运行：
 
 ```bash
+# Apple Silicon macOS
 python -B scripts/maintenance/run_tests.py --suite metal --pattern test_metal_cc_window32.py
-```
 
-在 NVIDIA 系统上选择 CUDA 测试组：
-
-```bash
+# NVIDIA GPU（直接运行 pytest 时需设置 FAST_ANTS_TEST_CUDA=1）
 python -B scripts/maintenance/run_tests.py --suite cuda
 ```
 
-新增数值测试时，根据算子的特点覆盖图像边界、常量图像、无效数值、各向异性间距、斜切网格，以及大坐标原点下的小位移。先用小型参考计算检查算子，再测试完整配准。修改优化器、规约或位移场更新时，结合[测试与质量评估](validation.md)检查结果。
+编写数值测试时，注意覆盖图像边界、常量图像、无效值、各向异性间距、倾斜网格以及大坐标原点下的小位移。先用小规模参考验证单个算子，再测试完整配准；改动优化器、规约或位移场更新时，结合[配准质量指标](validation.md)复核结果。
 
 ## 性能分析
 
-[验证工具](../../validation/README.zh-CN.md)支持算子分析、完整流程计时和已保存结果的质量评估。对比时固定输入、参数、精度和线程数；重复测量前按后端预热 Numba、Metal 或 CUDA 内核，GPU 计时结束前需要同步。分析单个阶段时，单独统计图像读写时间。
+[验证工具](../../validation/README.zh-CN.md)支持算子剖析、完整流程计时和已保存结果评估。对比测试时应固定输入、参数、精度与线程数，重复计时前先预热 JIT 内核，GPU 计时结束前务必同步，剖析单阶段时将图像 I/O 与计算分开统计。
 
-按改动范围选择测试。文档修改需要检查 Markdown 格式和链接，插值或位移场复合的修改则需要数值测试。
+按改动范围运行相应检查：纯文档修改只需执行 Markdown 格式与链接检查，数值代码改动则需要针对性的算子与质量测试。
 
 ## 文档与打包
 
-中英文文档同步维护，命令、默认值、文件名和数学符号保持一致。运行日志和 CLI 消息使用英文。
+中英文文档同步维护，命令、默认值、文件名和数学符号保持一致；运行日志与 CLI 消息统一使用英文。
 
-独立公式使用 `math` 代码围栏，行内公式使用 `$...$`，并与相邻中文文字或标点留一个空格。正体标签和函数名使用 `\mathrm{...}`。
+独立公式使用 `math` 代码围栏，行内公式使用 `$...$`（与相邻中文文字或标点之间留一个空格），正体标签和函数名使用 `\mathrm{...}`。
 
 ```bash
 npx --yes markdownlint-cli2@0.23.2
@@ -63,6 +66,4 @@ python -B scripts/maintenance/check_markdown_links.py
 python -m build
 ```
 
-Markdown 格式检查需要 Node.js。`.markdownlint-cli2.jsonc` 定义项目文档在编辑器和命令行中使用的规则，排除参考源码和构建产物，不限制行长，并允许 README 使用 `h1` 和 `div` 居中排版。
-
-检查 wheel 是否包含 `common.metal`、`common.cuh` 和预设 JSON。图像数据、生成结果、参考源码和缓存不进入发行包。保留 [NOTICE](../../licenses/NOTICE.zh-CN.md) 及上游许可证中的适用声明。
+Markdown 格式检查依赖 Node.js，规则定义在 `.markdownlint-cli2.jsonc`。打包发布前请确认 wheel 包含 `common.metal`、`common.cuh` 和预设 JSON，不含影像数据、生成结果与缓存，且完整保留 [NOTICE](../../licenses/NOTICE.zh-CN.md) 与上游许可证文件。

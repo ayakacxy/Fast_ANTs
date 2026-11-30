@@ -60,7 +60,7 @@ python -B -m validation.quality.assess_native_benchmark \
   --output validation/reports/native-quality --threads 10
 ```
 
-使用实际的原始报告路径和新的输出目录。工具读取已保存的输入、变换与图像，核验校验值及运行记录，计算 NCC、归一化均方误差、地标误差、正逆 Jacobian 和两个方向的逆一致性，不重复配准。公开性能数据的 `saved_output_quality` 字段保存 Apple M5 评估结果。
+请传入原始报告路径和新的输出目录。该脚本会核验已保存的输入、变换与图像校验值，直接计算 NCC、归一化均方误差、地标误差、正逆 Jacobian 与双向逆一致性，无需重复配准。已公开的 Apple M5 评估结果保存在基准 JSON 的 `saved_output_quality` 字段中。
 
 ## 计时
 

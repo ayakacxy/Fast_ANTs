@@ -194,7 +194,7 @@ g_W(x)=\frac{2A_x}{B_xC_x}
 \left[F(x)-\mu_F-\frac{A_x}{C_x}(W(x)-\mu_W)\right]\nabla W(x).
 ```
 
-This is the centre-local update used by SyN. The full derivative of a sum of overlapping window losses would additionally sum contributions from every window containing the voxel; it is a different expression.
+Following ITK/SyN, this update evaluates only the centre-voxel term rather than summing contributions across all overlapping windows.
 
 At image edges, windows are clipped to valid neighbours. Invalid centres are skipped. For degenerate variance, the score starts at 1 and the update is zero; the ratio and update are evaluated only when their respective variance checks pass. Those checks use the selected floating-point precision.
 
@@ -332,7 +332,7 @@ Implementation: [virtual grids](../../src/fast_ants/pipeline/pyramid.py), [CPU l
 
 CPU FP64 uses double precision for image and field calculations; selected ANTs parameter conversions and image-filter intermediates retain FP32 conversions. CPU FP32, Metal and CUDA use ordinary FP32 voxel calculations. Small geometry matrices, Gaussian coefficient construction, and convergence calculations use host precision as required by the implementation. Metal performs output quality checks on the CPU; CUDA promotes field values to native FP64 on the device for these checks.
 
-FP32 stability uses centred CC statistics, compensated or pairwise accumulation, local coordinates for small displacements, and second-order sections for recursive Gaussian filtering. The sections operate on adjacent sample differences and preserve the constant response without subtracting large recurrence terms. No software-expanded floating-point representation is used.
+FP32 stability uses centred CC statistics, compensated or pairwise accumulation, local coordinates for small displacements, and second-order sections for recursive Gaussian filtering. The sections operate on adjacent sample differences to preserve the constant response without subtracting large recurrence terms, using standard hardware FP32 arithmetic.
 
 Quality assessment includes image similarity, landmarks where available, Jacobian determinants, and inverse consistency. For $\phi=\mathrm{Id}+u$:
 

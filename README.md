@@ -18,7 +18,11 @@
 
 </div>
 
+Fast ANTs implements the ANTs/ITK rigid → affine → greedy SyN registration workflow in Python, accelerating image sampling, similarity metrics, filtering, and displacement-field operations with multithreaded Numba CPU kernels, custom Metal kernels (MLX), and optional CUDA kernels (CuPy), while reading and writing ANTs-compatible transforms.
+
 ## ⚡ Performance
+
+End-to-end registration of the same 256×256×150 T1 MRI pair (`brain-syn` preset):
 
 | OS · Hardware / threads | Backend | Time / s | Speedup | Foreground NCC | Mean landmark error / mm |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -38,11 +42,8 @@
 | macOS · Apple M5 / 10 | Official ANTs FP32 | 507.48 | — | 0.6644 | 1.432 |
 | macOS · Apple M5 / 10 | Official ANTs FP64 | 505.85 | — | 0.6644 | 1.434 |
 
-All platforms use the same 256×256×150 MRI pair. macOS results are single runs; Windows and Linux times, foreground NCC and mean landmark errors are medians of two runs. Fast ANTs uses existing compilation caches. Times include startup, input reading, registration and complete output writing, plus Fast ANTs' built-in quality checks. Speedups compare matching precision on the same hardware.
-
-Quality metrics use saved transforms reapplied with a common CPU FP64 sampler. Mean landmark error averages the post-registration distances between four landmark pairs from coarse non-expert annotations.
-
-Foreground normalized cross-correlation (NCC) is
+- **Timing scope**: full process wall-clock time with warm compilation caches, including startup, image loading, registration, output writing, and Fast ANTs' built-in quality checks. Windows and Linux values are medians of two runs; macOS values are single runs. Each speedup compares matching precision on the same machine.
+- **Quality evaluation**: saved transforms from every engine are reapplied through the same CPU FP64 sampler. Mean landmark error is the average post-registration distance across four manually marked corresponding points. Foreground normalized cross-correlation (NCC) is computed over fixed-image voxels $\Omega$ above the minimum intensity plus 5% of the intensity range:
 
 ```math
 \mathrm{NCC}_{\Omega} =
@@ -51,7 +52,7 @@ Foreground normalized cross-correlation (NCC) is
  \sqrt{\sum_{i\in\Omega}(W_i-\bar{W})^2}}.
 ```
 
-$F$ is the fixed image and $W$ the registered moving image on the fixed grid; $\bar{F}$ and $\bar{W}$ are their means over $\Omega$. The foreground $\Omega$ contains fixed-image voxels above the minimum intensity plus 5% of the intensity range. NCC ranges from −1 to 1; values closer to 1 indicate stronger positive intensity correlation.
+Here $F$ is the fixed image, $W$ is the warped moving image on the fixed grid, and $\bar{F}$, $\bar{W}$ are their means over $\Omega$. NCC lies in $[-1, 1]$, where values closer to 1 indicate stronger positive intensity correlation.
 
 [Performance measurements](docs/en/performance.md) · [Testing and quality assessment](docs/en/validation.md)
 
@@ -66,78 +67,63 @@ $F$ is the fixed image and $W$ the registered moving image on the fixed grid; $\
 - [Documentation](#-documentation)
 - [License and acknowledgements](#-license-and-acknowledgements)
 
-Fast ANTs follows the rigid → affine → greedy SyN workflow from ANTs/ITK, reimplementing image sampling, similarity metrics, filtering, and displacement-field operations in Python. Multithreaded Numba CPU kernels, custom Metal kernels through MLX, and optional CUDA kernels through CuPy accelerate these operations, with ANTs-compatible transform I/O.
-
 ## 🧠 Features
 
-- Rigid → affine → SyN registration with multiresolution image pyramids.
-- Mattes mutual information for linear registration and local normalized cross-correlation (CC) for SyN.
-- CPU FP64, CPU FP32, Metal FP32, and CUDA FP32 backends.
-- ANTs-compatible affine and displacement-field I/O.
-- Command-line and Python interfaces, English progress logs, and output quality checks.
+- **Standard registration pipeline**: rigid → affine → greedy SyN with multiresolution image pyramids.
+- **Similarity metrics**: Mattes mutual information for linear stages and local normalized cross-correlation (CC) for SyN.
+- **Multiple backends**: CPU FP64, CPU FP32, Apple Metal FP32, and NVIDIA CUDA FP32.
+- **ANTs compatibility**: reads and writes ANTs-compatible affine matrices and displacement fields.
+- **Ergonomics**: CLI and Python API, progress bars and English diagnostic logs, and automatic output quality checks.
 
-CPU kernels use multithreading, SIMD, fused metric evaluation, and reusable workspaces. The Metal backend keeps images and fields in GPU arrays, combines sampling and histogram operations, and batches independent work to reduce synchronization.
-
-The CUDA backend uses CuPy custom kernels, CUDA Graph replay, device-resident images and fields, and native FP64 final quality checks. CPU imports remain independent of the optional GPU libraries. See [Implementation optimizations](docs/en/optimizations.md).
+Under the hood, CPU kernels combine multithreading, SIMD vectorization, fused metric evaluation, and reusable workspaces. The Metal backend keeps images and fields on the GPU, fuses sampling with histogram accumulation, and batches independent work to cut synchronization overhead. The CUDA backend uses custom CuPy kernels, CUDA Graph replay, device-resident state, and native FP64 final quality checks. See [Implementation optimizations](docs/en/optimizations.md) for details.
 
 ## 🧮 Algorithm
 
-The [Registration algorithms](docs/en/algorithms.md) page gives the mathematical formulation of rigid and affine transforms, Mattes MI, local CC, and SyN. It also describes image gradients, multiresolution optimization, field composition, and inverse-field iteration.
+The [Registration algorithms](docs/en/algorithms.md) guide covers the mathematical formulation of rigid and affine transforms, Mattes MI, local CC, and greedy SyN, along with image gradients, multiresolution optimization, field composition, and iterative field inversion.
 
 ## 📦 Installation
 
-The Python distribution, import package and command-line entry point are all named `fast_ants`.
-
-Requires Python 3.11 or later. Build and install from the project root:
+The Python package, import module, and CLI command are all named `fast_ants` (requires Python 3.11+). Download a release wheel from [GitHub Releases](https://github.com/ayakacxy/Fast_ANTs/releases), or build and install from the repository root:
 
 ```bash
 python -m pip wheel . --no-deps -w dist
 python -m pip install ./dist/fast_ants-0.3.0-py3-none-any.whl
 ```
 
-Wheels for published versions are available on the [Releases page](https://github.com/ayakacxy/Fast_ANTs/releases).
-
-For Apple Silicon macOS with Metal:
+Install an optional extra to enable GPU acceleration:
 
 ```bash
+# Apple Silicon macOS (Metal via MLX)
 python -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl[metal]'
-```
 
-For NVIDIA CUDA 12.x:
-
-```bash
+# NVIDIA GPU with CUDA 12.x (CuPy)
 python -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl[cuda]'
+
+# NVIDIA GPU with CUDA 13.x (CuPy)
+python -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl[cuda13]'
 ```
 
-For CUDA 13.x, select `[cuda13]` instead. Install one CuPy variant matching the CUDA runtime. CPU execution uses NumPy, NiBabel and Numba; Metal uses MLX and CUDA uses CuPy. See [Installation](docs/en/installation.md) for Windows setup, wheel builds, source installation and conda environments.
+Install the single CuPy variant matching your CUDA runtime. CPU execution requires only NumPy, NiBabel, and Numba, without any GPU libraries. See [Installation](docs/en/installation.md) for Windows PowerShell commands, editable source installs, and conda environments.
 
 ## 🚀 Quick start
 
-These commands work in PowerShell and Bash. For the Windows `.venv` installation, replace `fast_ants` with `.\.venv\Scripts\fast_ants.exe`.
-
-Register a moving image to a fixed image on CPU:
+The commands below work in both Bash and PowerShell (on Windows `.venv` installs, use `.\.venv\Scripts\fast_ants.exe`):
 
 ```bash
+# CPU (FP64)
 fast_ants register fixed.nii.gz moving.nii.gz --output registration-cpu --backend cpu --precision fp64 --preset brain-syn --cpu-threads 10
-```
 
-Use an NVIDIA GPU:
-
-```bash
+# NVIDIA GPU (CUDA FP32)
 fast_ants register fixed.nii.gz moving.nii.gz --output registration-cuda --backend cuda --precision fp32 --preset brain-syn --cpu-threads 32
-```
 
-Use the Apple GPU:
-
-```bash
+# Apple Silicon GPU (Metal FP32)
 fast_ants register fixed.nii.gz moving.nii.gz --output registration-metal --backend metal --precision fp32 --preset brain-syn --cpu-threads 10
 ```
 
-`--cpu-threads` sets the Numba CPU worker count, including CPU work when using Metal or CUDA. GPU parallelism is managed by the backend. It defaults to the recipe's `threads` value (10 for `brain-syn`); `--threads` is an alias.
-
-Choose a new output directory and a CPU thread count supported by your machine. The default input settings are `itk_scanner` geometry and `itk` intensity scaling. For standard NiBabel NIfTI handling, add `--geometry-policy nifti --scaling-policy nifti`.
-
-Progress logs are enabled by default. Metal and CUDA show per-level `tqdm` bars in an interactive terminal; `console.log` stores plain-text diagnostics. Use `--quiet` to disable progress and verbose logging.
+- `--output` must point to a new directory.
+- `--cpu-threads` sets the Numba CPU worker count (default: 10 for `brain-syn`; `--threads` is an alias). It also governs CPU-side helper work on GPU backends, while GPU parallelism is managed automatically.
+- By default, inputs use ITK/ANTs-compatible scanner geometry (`itk_scanner`) and intensity scaling (`itk`). Add `--geometry-policy nifti --scaling-policy nifti` for standard NiBabel behavior.
+- Progress output is enabled by default, with per-level `tqdm` bars for Metal and CUDA in interactive terminals and plain-text diagnostics in `console.log`. Pass `--quiet` to disable progress logging.
 
 The output directory contains the affine transform, forward and inverse displacement fields, warped image, iteration history, quality summaries, and `console.log`. See [Usage](docs/en/usage.md) and [Inputs and outputs](docs/en/inputs-outputs.md).
 
@@ -148,26 +134,27 @@ from fast_ants import load_images, register
 
 fixed, moving = load_images(
     ("fixed.nii.gz", "moving.nii.gz"),
-    geometry_policy="itk_scanner", scaling_policy="itk",
+    geometry_policy="itk_scanner",
+    scaling_policy="itk",
 )
 result = register(fixed, moving, output_directory="registration-api")
 warped = result.warped
 ```
 
-Use `register` for CPU FP64, `register32` for CPU FP32, `register_metal` for Metal and `register_cuda` for CUDA. The Python API defaults to a two-level registration schedule; the `brain-syn` CLI preset uses four levels. [This example](examples/register_api.py) runs the complete preset through Python.
+Choose `register` (CPU FP64), `register32` (CPU FP32), `register_metal` (Metal FP32), or `register_cuda` (CUDA FP32). The Python API defaults to a two-level pyramid; see [examples/register_api.py](examples/register_api.py) to run the full four-level `brain-syn` schedule from Python.
 
 ## 📖 Documentation
 
 - [Registration configuration](configs/README.md): preset parameters and custom JSON files.
 - [Registration algorithms](docs/en/algorithms.md): transforms, similarity metrics, and SyN updates.
 - [Implementation optimizations](docs/en/optimizations.md): CPU parallelism, operator fusion, memory reuse, and GPU scheduling.
-- [Architecture](docs/en/architecture.md): modules and backend implementations.
-- [Testing and quality assessment](docs/en/validation.md).
+- [Architecture](docs/en/architecture.md): module layout and backend implementations.
+- [Testing and quality assessment](docs/en/validation.md): numerical tests and MRI quality metrics.
 - [Development guide](docs/en/development.md) and [Contributing](.github/CONTRIBUTING.md).
-- [Roadmap](docs/en/roadmap.md).
+- [Roadmap](docs/en/roadmap.md): supported features and planned work.
 
 ## 📄 License and acknowledgements
 
 Fast ANTs is licensed under the [GNU General Public License v3.0 only](LICENSE) (`GPL-3.0-only`).
 
-The project follows registration methods implemented in ANTs and ITK. Their Apache-2.0 license texts are retained in [LICENSE-ANTs](licenses/LICENSE-ANTs) and [LICENSE-ITK](licenses/LICENSE-ITK), with copyright notices and implementation references in [Third-party notices](licenses/NOTICE.md).
+The implementation follows registration methods from ANTs and ITK. Their Apache-2.0 license texts are retained in [LICENSE-ANTs](licenses/LICENSE-ANTs) and [LICENSE-ITK](licenses/LICENSE-ITK), with copyright notices and source references in [Third-party notices](licenses/NOTICE.md).

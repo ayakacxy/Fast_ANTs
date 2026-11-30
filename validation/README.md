@@ -60,7 +60,7 @@ python -B -m validation.quality.assess_native_benchmark \
   --output validation/reports/native-quality --threads 10
 ```
 
-Use the original report path and a new output directory. This reads saved inputs, transforms and images, checks their hashes and fitting receipts, and reports NCC, normalized MSE, landmark errors, Jacobians and both inverse-consistency directions. No registration is repeated. The published benchmark's `saved_output_quality` field contains the Apple M5 results.
+Use the original report path and a fresh output directory. This script verifies saved inputs, transforms, and images against their checksums, then reports NCC, normalized MSE, landmark errors, Jacobians, and both inverse-consistency directions without re-running registration. The published Apple M5 results are stored under `saved_output_quality` in the benchmark JSON.
 
 ## Timing
 

@@ -16,7 +16,7 @@ Registration repeatedly samples images, accumulates histograms, computes neighbo
 | $K$ | Number of CPU workers executing blocks |
 | $W$ | Number of plane summaries retained by a CC row queue |
 
-The diagrams show data flow and dependencies, not measured durations. Memory expressions describe the listed arrays; input images, fixed sample plans, allocator overhead, and overlapping array lifetimes contribute additional storage. $C$ is a block count, not the number of workers $K$.
+The diagrams below show data flow and dependencies. Memory expressions cover the listed working arrays (excluding input images, fixed sample plans, and allocator overhead); here $C$ is the number of partial-histogram blocks, distinct from the CPU worker count $K$.
 
 ## 1. CPU compilation and parallel work
 
@@ -28,7 +28,7 @@ The useful parallel unit depends on the operator: image sampling splits samples,
 
 Selected CPU FP32 metric operations use four-lane LLVM vectors. On Apple Silicon, these compile to 128-bit NEON instructions such as `fmla.4s`, `fsub.4s` and `fdiv.4s`. Threads process independent blocks, while vector lanes process independent values inside each block.
 
-On x86, LLVM selects instructions supported by the host CPU. The Xeon Gold 6230 cache contains AVX2 instructions and some automatically vectorized AVX-512 operations. The explicit four-lane FP32 arithmetic remains predominantly 128 bits; this implementation does not provide a dedicated eight-lane AVX2 path. Instruction availability alone does not establish a speedup.
+On x86, LLVM targets the host instruction set (for example, AVX2 and auto-vectorized AVX-512 on Xeon Gold 6230). Explicit four-lane FP32 arithmetic remains 128-bit; there is no dedicated eight-lane AVX2 path.
 
 | Operation | Four vector lanes |
 | --- | --- |
@@ -75,7 +75,7 @@ This is the mathematical data flow; loop and kernel boundaries differ by backend
 | CPU FP32 streaming derivative | Sampling, gradient, Jacobian products, and PDF updates run inside each block; no sample-sized gradient or `[N,P]` derivative array |
 | Metal streaming derivative | Values, states, `[N,3]` gradients, moving-bin indices, and fractions; parameter products are formed by histogram kernels |
 
-CPU FP64 therefore retains $O(N)$ sample scratch; it does not fuse the entire calculation into one pass. Metal's derivative sampling also retains $O(N)$ data. The avoided parameter-dependent allocation is the full $N\times P$ intensity-derivative array.
+Both CPU FP64 and Metal retain $O(N)$ per-sample buffers while avoiding the full $N\times P$ intensity-derivative array.
 
 The fused CPU FP64 metric is selected for supported built-in linear models and compatible metric inputs. Moving-image masks, custom models, or replaced cache inputs use the general evaluation path. Fixed-image arrays are treated as read-only during a metric's lifetime.
 
@@ -136,7 +136,7 @@ With a fixed-bin plan, derivative rows are divided into 128 parts. Value-only ev
 | CPU FP32 streaming workspace | $CB^2(P+1)$, with separate compensation arrays |
 | Metal streaming derivative | $O(N)+CB^2(P+1)$ |
 
-These expressions are array-size estimates, not total process or GPU peak memory. All methods retain some input or fixed-plan data proportional to $N$.
+These expressions summarize the dominant temporary arrays rather than total process memory.
 
 Source: [FP64 block accumulation](../../src/fast_ants/backends/cpu/fp64/metrics/linear_fused.py), [FP32 value workspace](../../src/fast_ants/backends/cpu/fp32/metrics/value.py), [FP32 derivative workspace](../../src/fast_ants/backends/cpu/fp32/metrics/derivative.py), [zero-gradient support](../../src/fast_ants/backends/cpu/fp32/metrics/background.py), [Metal fixed-bin plan](../../src/fast_ants/backends/metal/metrics/mattes/histogram.py), [Metal derivatives](../../src/fast_ants/backends/metal/metrics/mattes/derivative.py), [Metal value path](../../src/fast_ants/backends/metal/metrics/mattes/sampling.py).
 
@@ -224,7 +224,7 @@ Source: [FP64 SyN workspace](../../src/fast_ants/backends/cpu/fp64/syn.py), [FP3
 
 ## 8. CPU/GPU asynchronous scheduling
 
-A host read can force evaluation of a lazy GPU graph. Submitting independent work first allows the CPU to prepare another operation while the GPU executes its queued work. The scheduling below shows dependencies; it does not imply simultaneous execution of kernels on one queue.
+A host read forces evaluation of a lazy GPU graph. Submitting independent work first lets the CPU prepare the next operation while the GPU runs queued kernels. The sequence diagram below illustrates submission and dependency order on the GPU queue.
 
 ```mermaid
 sequenceDiagram
@@ -283,7 +283,7 @@ Source: [output quality kernels](../../src/fast_ants/quality/output_kernels.py),
 
 ### Device data and Mattes MI
 
-The CUDA backend keeps fitting images and the four SyN state fields in FP32 device arrays. Small geometry matrices, filter coefficients, optimizer updates and convergence decisions remain on the host. Device geometry inputs are cached within a registration context; arrays returned by public operations retain independent ownership.
+The CUDA backend keeps fitting images and the four SyN state fields in FP32 device arrays, while small geometry matrices, filter coefficients, optimizer updates, and convergence checks remain on the host. Device geometry is cached per registration context, and arrays returned by public functions are independent copies.
 
 Mattes evaluation groups fixed samples by histogram bin. Value-only trials skip gradient and parameter-derivative work. The registration path captures warmed sampling, histogram and finalization kernels in a CUDA Graph, with bounded pinned host buffers for optimizer controls and the result packet. Replay submits the captured operations together and synchronizes before the host consumes the metric and derivative. FP32 atomic histogram accumulation can change reduction order; final registration quality is assessed on saved outputs rather than by bitwise equality.
 

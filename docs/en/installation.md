@@ -4,30 +4,30 @@
 
 ## Requirements
 
-- Python 3.11 or later.
-- NumPy, NiBabel, and Numba for CPU execution.
-- Apple Silicon macOS and MLX for Metal.
-- An NVIDIA GPU, a compatible driver, CUDA 12.x or 13.x libraries, and CuPy for CUDA.
+- **Python**: 3.11 or later.
+- **CPU**: NumPy, NiBabel, and Numba.
+- **Metal (optional)**: Apple Silicon macOS with MLX.
+- **CUDA (optional)**: NVIDIA GPU, compatible driver, CUDA 12.x or 13.x libraries, and CuPy.
 
-The distribution, import package and command are named `fast_ants`. Official ANTs is used for comparison tests in `validation/`.
+The distribution, import module, and CLI command are all named `fast_ants`. Official ANTs is only needed if you want to run the benchmark comparison scripts in `validation/`.
 
 ## Install a wheel
 
-Build the v0.3.0 wheel from the project root. Published versions are available from [GitHub Releases](https://github.com/ayakacxy/Fast_ANTs/releases).
+Download a prebuilt wheel from [GitHub Releases](https://github.com/ayakacxy/Fast_ANTs/releases), or build the v0.3.0 wheel from the repository root.
 
-Select an extra for GPU execution:
+Select an optional extra to enable GPU execution:
 
 | Extra | Backend | Dependency |
 | --- | --- | --- |
 | `metal` | Apple Metal FP32 | MLX |
-| `cuda` | CUDA FP32 with CUDA 12.x | `cupy-cuda12x>=14,<15` |
-| `cuda13` | CUDA FP32 with CUDA 13.x | `cupy-cuda13x>=14,<15` |
+| `cuda` | NVIDIA CUDA FP32 (CUDA 12.x) | `cupy-cuda12x>=14,<15` |
+| `cuda13` | NVIDIA CUDA FP32 (CUDA 13.x) | `cupy-cuda13x>=14,<15` |
 
-CPU execution supports FP64 and FP32; Metal and CUDA fitting use FP32. CUDA uses FP64 for final field quality checks. Install one CuPy variant matching your CUDA libraries.
+CPU supports both FP64 and FP32. Metal and CUDA run registration in FP32, with CUDA performing final displacement-field quality checks in FP64. Install the single CuPy variant matching your CUDA runtime.
 
 ### Windows PowerShell
 
-Create an environment, build the wheel and run CPU registration:
+Create a virtual environment, build and install the wheel, and run a CPU registration:
 
 ```powershell
 python -m venv .venv
@@ -37,15 +37,15 @@ python -m venv .venv
 .\.venv\Scripts\fast_ants.exe register fixed.nii.gz moving.nii.gz --output registration-cpu --backend cpu --precision fp64 --preset brain-syn --cpu-threads 16
 ```
 
-For CUDA 13.x, add the optional dependency in the same environment:
+To add CUDA 13.x support in the same environment:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl[cuda13]'
 ```
 
-Choose a CPU thread count supported by your machine. Numba and CUDA kernels compile on first use; see [Windows performance](performance.md#windows-cuda-and-cpu-16-threads) for cached and first-use timings.
+Numba and CUDA kernels compile on first use and are cached for subsequent runs; see [Windows performance](performance.md#windows-cuda-and-cpu-16-threads) for cold-start and cached timings.
 
-For ANTs comparisons, extract the Windows archive from the [ANTs 2.6.5 release](https://github.com/ANTsX/ANTs/releases/tag/v2.6.5) and pass the path to `antsRegistration.exe` to the validation runner with `--ants-registration`.
+For ANTs comparisons, extract the Windows archive from the [ANTs 2.6.5 release](https://github.com/ANTsX/ANTs/releases/tag/v2.6.5) and pass `antsRegistration.exe` via `--ants-registration`.
 
 ### Linux and macOS (Bash)
 
@@ -57,21 +57,21 @@ python -m pip install ./dist/fast_ants-0.3.0-py3-none-any.whl
 fast_ants --version
 ```
 
-For GPU execution, append the matching extra from the table to the wheel filename; for example, use `fast_ants-0.3.0-py3-none-any.whl[metal]` on Apple Silicon macOS.
+Append the matching extra from the table above to enable a GPU backend (for example, `fast_ants-0.3.0-py3-none-any.whl[metal]` on Apple Silicon macOS).
 
 ## Install from source
 
-From the [source tree](https://github.com/ayakacxy/Fast_ANTs):
+From the [Fast_ANTs repository](https://github.com/ayakacxy/Fast_ANTs) root:
 
 ```bash
 python -m pip install -e .
 ```
 
-Add `[metal]`, `[cuda]` or `[cuda13]` for the corresponding GPU dependencies, for example `python -m pip install -e '.[cuda13]'`. The complete source archive includes tests and validation tools; the Python source distribution contains the package and documentation.
+Add `[metal]`, `[cuda]`, or `[cuda13]` for GPU support (e.g., `python -m pip install -e '.[cuda13]'`). The full source archive includes tests and validation scripts, whereas the Python source distribution (`sdist`) contains the installable package and documentation.
 
 ## Conda environments
 
-The [CPU](../../environments/cpu.yml) and [Metal](../../environments/metal.yml) files specify their dependencies:
+Ready-to-use environment files are provided for [CPU](../../environments/cpu.yml) and [Metal](../../environments/metal.yml):
 
 ```bash
 conda env create -f environments/cpu.yml
@@ -79,11 +79,11 @@ conda activate fast-ants-cpu
 python -m pip install -e .
 ```
 
-For Metal, use `environments/metal.yml`, activate `fast-ants-metal`, and install `.[metal]`. The [reference environment](../../environments/reference.yml) includes ANTs for numerical comparisons.
+For Metal, use `environments/metal.yml`, activate `fast-ants-metal`, and install `.[metal]`. The [reference environment](../../environments/reference.yml) also installs ANTs for numerical comparisons.
 
 ## CUDA environment
 
-The [CUDA environment](../../environments/cuda.yml) uses Python 3.11 and the CUDA 12.x CuPy package:
+The [CUDA environment](../../environments/cuda.yml) uses Python 3.11 with CUDA 12.x CuPy:
 
 ```bash
 conda env create -f environments/cuda.yml
@@ -91,7 +91,7 @@ conda activate ants
 python -m pip install -e '.[cuda]'
 ```
 
-CUDA libraries can come from an installed toolkit or CuPy's `[ctk]` extra, for example `python -m pip install 'cupy-cuda12x[ctk]>=14,<15'` for CUDA 12.x. With multiple toolkits, `CUDA_PATH` selects the installation. See the [CuPy installation guide](https://docs.cupy.dev/en/stable/install.html).
+CUDA libraries can come from a system CUDA toolkit or CuPy's bundled `[ctk]` extra (e.g., `python -m pip install 'cupy-cuda12x[ctk]>=14,<15'`). If multiple toolkits are installed, set `CUDA_PATH` to select the target version; see the [CuPy installation guide](https://docs.cupy.dev/en/stable/install.html).
 
 ## Development setup
 
@@ -99,4 +99,4 @@ CUDA libraries can come from an installed toolkit or CuPy's `[ctk]` extra, for e
 python -m pip install -e '.[test,build]'
 ```
 
-See [Development guide](development.md) for tests and package builds.
+See [Development guide](development.md) for test suites and packaging instructions.

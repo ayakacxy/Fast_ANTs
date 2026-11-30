@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**基于 ANTs 配准算法的 Python 加速项目。**
+**基于 ANTs 配准算法的 Python 加速实现。**
 
 [![Version: 0.3.0](https://img.shields.io/badge/Version-0.3.0-5D5FEF)](docs/zh-CN/changelog.md)
 [![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-blue)](LICENSE)
@@ -18,7 +18,11 @@
 
 </div>
 
+Fast ANTs 用 Python 实现了 ANTs/ITK 的刚体 → 仿射 → greedy SyN 配准流程，借助 Numba 多线程 CPU 内核、MLX 自定义 Metal 内核以及可选的 CuPy CUDA 内核，对图像采样、相似性度量、滤波和位移场运算进行加速，并支持读写 ANTs 兼容的变换文件。
+
 ## ⚡ 性能
+
+在同一组 256×256×150 T1 MRI 图像上运行 `brain-syn` 预设的完整配准耗时与质量对比：
 
 | 操作系统 · 硬件 / 线程 | 后端 | 耗时 / s | 加速比 | 前景 NCC | 平均地标误差 / mm |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -38,11 +42,8 @@
 | macOS · Apple M5 / 10 | 官方 ANTs FP32 | 507.48 | — | 0.6644 | 1.432 |
 | macOS · Apple M5 / 10 | 官方 ANTs FP64 | 505.85 | — | 0.6644 | 1.434 |
 
-各平台使用同一组 256×256×150 MRI 图像。macOS 为单次测量；Windows 和 Linux 的耗时、前景 NCC 和平均地标误差均取两次测量的中位数。Fast ANTs 使用已有编译缓存。耗时包含启动、输入读取、配准和完整写出，以及 Fast ANTs 的内置质量检查。加速比与同一硬件上相同精度的官方 ANTs 比较。
-
-质量指标通过同一 CPU FP64 采样器重新应用已保存变换计算。平均地标误差为四组非专家粗略标注对应点在配准后的平均距离。
-
-前景归一化互相关（NCC）的计算公式为：
+- **计时说明**：使用已预热的编译缓存，记录完整进程耗时，包含启动、读取、配准、写出以及 Fast ANTs 内置质量检查。Windows 与 Linux 取两次运行中位数，macOS 为单次测量；加速比在同一硬件、相同精度下计算。
+- **质量评估**：所有引擎保存的变换均由同一 CPU FP64 采样器重新应用评估。平均地标误差为 4 组手动标注对应点在配准后的平均距离；前景归一化互相关（NCC）在固定图像前景区域 $\Omega$（强度高于最小值加上 5% 强度范围的体素）上计算：
 
 ```math
 \mathrm{NCC}_{\Omega} =
@@ -51,7 +52,7 @@
  \sqrt{\sum_{i\in\Omega}(W_i-\bar{W})^2}}.
 ```
 
-$F$ 为固定图像， $W$ 为配准后重采样到固定网格的移动图像， $\bar{F}$ 和 $\bar{W}$ 为二者在前景 $\Omega$ 内的均值。 $\Omega$ 包含固定图像中强度大于最小值加上强度范围 5% 的体素。NCC 的取值范围为 −1 至 1，越接近 1 表示强度正相关性越强。
+其中 $F$ 为固定图像， $W$ 为配准后重采样到固定网格的移动图像， $\bar{F}$ 和 $\bar{W}$ 为二者在 $\Omega$ 内的均值。NCC 取值在 $[-1, 1]$ 之间，越接近 1 表示正相关性越强。
 
 [性能测试](docs/zh-CN/performance.md) · [测试与质量评估](docs/zh-CN/validation.md)
 
@@ -66,80 +67,65 @@ $F$ 为固定图像， $W$ 为配准后重采样到固定网格的移动图像�
 - [文档](#-文档)
 - [许可与致谢](#-许可与致谢)
 
-项目参考 ANTs/ITK 的刚体、仿射和 greedy SyN 配准流程，用 Python 重写采样、相似性度量、滤波和位移场运算等核心计算，通过 Numba 多线程、MLX 自定义 Metal 内核及可选 CuPy CUDA 内核加速执行，并支持 ANTs 兼容的变换读写。
-
 ## 🧠 功能
 
-- 刚体 → 仿射 → SyN 配准，支持多分辨率图像金字塔。
-- 线性配准使用 Mattes 互信息，SyN 使用局部归一化互相关（CC）。
-- 提供 CPU FP64、CPU FP32、Metal FP32 和 CUDA FP32 后端。
-- 支持 ANTs 兼容的仿射变换与位移场读写。
-- 提供命令行和 Python 接口、英文运行日志及输出质量检查。
+- **完整配准流程**：刚体 → 仿射 → greedy SyN，支持多分辨率图像金字塔。
+- **相似性度量**：线性阶段使用 Mattes 互信息，SyN 阶段使用局部归一化互相关（CC）。
+- **多后端加速**：支持 CPU FP64、CPU FP32、Apple Metal FP32 和 NVIDIA CUDA FP32。
+- **ANTs 格式兼容**：支持读写 ANTs 兼容的仿射矩阵和位移场。
+- **易用接口**：提供命令行与 Python API、实时进度条、英文诊断日志和自动输出质量检查。
 
-CPU 内核采用多线程、SIMD、度量计算融合和工作区复用。Metal 后端在 GPU 数组中保存图像与位移场，融合采样和直方图计算，并批量提交独立任务以减少同步。
-
-CUDA 后端使用 CuPy 自定义内核和 CUDA Graph，在 GPU 上保留图像和位移场，并使用 FP64 完成最终质量检查。CPU 导入不依赖可选 GPU 运行库。详见[优化实现](docs/zh-CN/optimizations.md)。
+在实现上，CPU 后端结合了多线程、SIMD 向量化、度量算子融合与工作区复用；Metal 后端将图像与位移场常驻显存，融合采样与直方图计算，并通过批量提交减少同步开销；CUDA 后端采用自定义 CuPy 内核、CUDA Graph 重放、设备端常驻状态以及原生 FP64 最终质量检查。详情见[优化实现](docs/zh-CN/optimizations.md)。
 
 ## 🧮 算法原理
 
-[配准算法](docs/zh-CN/algorithms.md)介绍刚体与仿射变换、Mattes 互信息、局部 CC 和 SyN 的数学实现，并说明图像梯度、多分辨率优化、位移场复合及逆场迭代。
+[配准算法](docs/zh-CN/algorithms.md)给出了刚体与仿射变换、Mattes 互信息、局部 CC 及 greedy SyN 的完整数学表述，并说明图像梯度、多分辨率优化、位移场复合与逆场迭代方法。
 
 ## 📦 安装
 
-Python 发行包名、导入名和命令行入口均为 `fast_ants`。
-
-要求 Python 3.11 或更新版本。在项目根目录构建并安装：
+Python 发行包名、导入模块名和命令行入口均为 `fast_ants`（要求 Python 3.11+）。可直接从 [GitHub Releases](https://github.com/ayakacxy/Fast_ANTs/releases) 下载对应版本的 wheel，或在仓库根目录自行构建安装：
 
 ```bash
 python -m pip wheel . --no-deps -w dist
 python -m pip install ./dist/fast_ants-0.3.0-py3-none-any.whl
 ```
 
-已发布版本的 wheel 可从 [Releases 页面](https://github.com/ayakacxy/Fast_ANTs/releases)下载。
-
-Apple Silicon macOS 使用 Metal 后端时：
+如需启用 GPU 后端，安装对应的可选依赖：
 
 ```bash
+# Apple Silicon macOS（Metal / MLX）
 python -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl[metal]'
-```
 
-NVIDIA CUDA 12.x 使用：
-
-```bash
+# NVIDIA GPU，CUDA 12.x（CuPy）
 python -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl[cuda]'
+
+# NVIDIA GPU，CUDA 13.x（CuPy）
+python -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl[cuda13]'
 ```
 
-CUDA 13.x 改用 `[cuda13]`，同一环境只安装与 CUDA 运行库对应的一种 CuPy。CPU 后端依赖 NumPy、NiBabel 和 Numba，Metal 使用 MLX，CUDA 使用 CuPy。Windows 环境设置、wheel 构建、源码安装和 conda 环境见[安装说明](docs/zh-CN/installation.md)。
+同一环境只需安装与本机 CUDA 版本匹配的一种 CuPy。CPU 后端仅依赖 NumPy、NiBabel 和 Numba，无需安装 GPU 运行库。Windows PowerShell 命令、源码可编辑安装及 conda 环境配置见[安装说明](docs/zh-CN/installation.md)。
 
 ## 🚀 快速开始
 
-以下命令适用于 PowerShell 和 Bash；Windows 的 `.venv` 安装需将 `fast_ants` 替换为 `.\.venv\Scripts\fast_ants.exe`。
-
-使用 CPU 将移动图像配准到固定图像：
+以下命令同时适用于 Bash 和 PowerShell（Windows `.venv` 环境请将 `fast_ants` 替换为 `.\.venv\Scripts\fast_ants.exe`）：
 
 ```bash
+# CPU（FP64）
 fast_ants register fixed.nii.gz moving.nii.gz --output registration-cpu --backend cpu --precision fp64 --preset brain-syn --cpu-threads 10
-```
 
-使用 NVIDIA GPU：
-
-```bash
+# NVIDIA GPU（CUDA FP32）
 fast_ants register fixed.nii.gz moving.nii.gz --output registration-cuda --backend cuda --precision fp32 --preset brain-syn --cpu-threads 32
-```
 
-使用 Apple GPU：
-
-```bash
+# Apple Silicon GPU（Metal FP32）
 fast_ants register fixed.nii.gz moving.nii.gz --output registration-metal --backend metal --precision fp32 --preset brain-syn --cpu-threads 10
 ```
 
-`--cpu-threads` 设置 Numba 的 CPU 工作线程数，在 Metal 或 CUDA 模式下仍用于 CPU 辅助运算。GPU 并行度由后端管理。默认使用配置中的 `threads` 值（`brain-syn` 为 10），`--threads` 为其别名。
+- `--output` 需指定一个尚不存在的新目录。
+- `--cpu-threads` 控制 Numba CPU 工作线程数（`brain-syn` 默认为 10，`--threads` 为兼容别名）。使用 GPU 后端时，该参数仍控制 CPU 侧辅助运算的线程数，GPU 并行度由后端自动管理。
+- 输入默认采用与 ITK/ANTs 一致的扫描仪几何（`itk_scanner`）和强度缩放（`itk`）策略；如需标准 NiBabel NIfTI 行为，添加 `--geometry-policy nifti --scaling-policy nifti`。
+- 命令行默认显示进度日志；Metal 和 CUDA 在交互终端按层展示 `tqdm` 进度条，同时将纯文本诊断写入 `console.log`。传入 `--quiet` 可关闭进度输出。
 
-输出目录需要是新目录，CPU 线程数应按机器配置设置。默认输入选项为 `itk_scanner` 图像几何和 `itk` 强度缩放；使用标准 NiBabel NIfTI 读取方式时，添加 `--geometry-policy nifti --scaling-policy nifti`。
-
-命令行默认输出进度日志；Metal 和 CUDA 在交互式终端按层显示 `tqdm` 进度条，`console.log` 保存纯文本诊断。使用 `--quiet` 可关闭进度和详细日志。
-
-输出包括仿射变换、正向和逆向位移场、重采样图像、迭代记录、质量检查结果及 `console.log`。详见[使用说明](docs/zh-CN/usage.md)和[输入与输出](docs/zh-CN/inputs-outputs.md)。
+输出目录包含仿射变换、正逆位移场、配准后图像、迭代记录、质量报告及 `console.log`。详见[使用说明](docs/zh-CN/usage.md)和[输入与输出](docs/zh-CN/inputs-outputs.md)。
 
 ## 🐍 Python 接口
 
@@ -148,26 +134,27 @@ from fast_ants import load_images, register
 
 fixed, moving = load_images(
     ("fixed.nii.gz", "moving.nii.gz"),
-    geometry_policy="itk_scanner", scaling_policy="itk",
+    geometry_policy="itk_scanner",
+    scaling_policy="itk",
 )
 result = register(fixed, moving, output_directory="registration-api")
 warped = result.warped
 ```
 
-`register` 使用 CPU FP64，`register32` 使用 CPU FP32，`register_metal` 使用 Metal，`register_cuda` 使用 CUDA。Python 接口默认采用两层配准参数，命令行的 `brain-syn` 预设采用四层参数。[此示例](examples/register_api.py)演示如何在 Python 中运行完整预设。
+可根据需要选择 `register`（CPU FP64）、`register32`（CPU FP32）、`register_metal`（Metal FP32）或 `register_cuda`（CUDA FP32）。Python 接口默认使用两层金字塔；如需在 Python 中运行完整的四层 `brain-syn` 预设，可参考 [examples/register_api.py](examples/register_api.py)。
 
 ## 📖 文档
 
-- [配准参数](configs/README.zh-CN.md)：预设参数和自定义 JSON 文件。
-- [配准算法](docs/zh-CN/algorithms.md)：变换模型、相似性度量与 SyN 更新。
+- [配准参数](configs/README.zh-CN.md)：预设参数说明与自定义 JSON 配置。
+- [配准算法](docs/zh-CN/algorithms.md)：变换模型、相似性度量与 SyN 更新公式。
 - [优化实现](docs/zh-CN/optimizations.md)：CPU 并行、算子融合、内存复用与 GPU 调度。
-- [代码结构](docs/zh-CN/architecture.md)：模块组织和各后端实现。
-- [测试与质量评估](docs/zh-CN/validation.md)。
+- [代码结构](docs/zh-CN/architecture.md)：模块划分与各后端实现。
+- [测试与质量评估](docs/zh-CN/validation.md)：数值测试与 MRI 配准质量指标。
 - [开发指南](docs/zh-CN/development.md)与[贡献指南](.github/CONTRIBUTING.zh-CN.md)。
-- [开发计划](docs/zh-CN/roadmap.md)。
+- [开发计划](docs/zh-CN/roadmap.md)：已支持功能与后续规划。
 
 ## 📄 许可与致谢
 
-Fast ANTs 采用 [GNU General Public License v3.0](LICENSE)，许可证标识为 `GPL-3.0-only`。
+Fast ANTs 采用 [GNU General Public License v3.0](LICENSE) 许可（`GPL-3.0-only`）。
 
-项目参考 ANTs 和 ITK 中的配准方法，保留其 Apache-2.0 许可证原文：[LICENSE-ANTs](licenses/LICENSE-ANTs) 和 [LICENSE-ITK](licenses/LICENSE-ITK)。版权声明与实现来源见 [第三方声明](licenses/NOTICE.zh-CN.md)。
+项目参考了 ANTs 和 ITK 的配准算法，并保留其 Apache-2.0 许可证原文：[LICENSE-ANTs](licenses/LICENSE-ANTs) 与 [LICENSE-ITK](licenses/LICENSE-ITK)。版权声明与实现来源见[第三方声明](licenses/NOTICE.zh-CN.md)。

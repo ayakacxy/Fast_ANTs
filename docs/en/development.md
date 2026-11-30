@@ -6,23 +6,28 @@
 
 ```bash
 python -m pip install -e '.[test,build]'
+# Optional Metal dependencies:
+python -m pip install -e '.[metal]'
+# Optional CUDA dependencies (CUDA 12.x; use .[cuda13] for CUDA 13.x):
+python -m pip install -e '.[cuda]'
 ```
 
-The package uses NumPy for arrays, NiBabel for image I/O, Numba for CPU kernels, and MLX for custom Metal kernels. See [Installation](installation.md) for conda environments and [Architecture](architecture.md) for the source layout.
-
-CUDA kernels are in `backends/cuda`. Select `cuda` for CUDA 12.x or `cuda13` for CUDA 13.x. Run CUDA tests with `--suite cuda`; direct test invocation uses `FAST_ANTS_TEST_CUDA=1`.
+Fast ANTs uses NumPy for arrays, NiBabel for image I/O, Numba for CPU kernels, MLX for Metal kernels, and CuPy for CUDA kernels. See [Installation](installation.md) for conda environments and [Architecture](architecture.md) for module layout.
 
 ## Adding or modifying an operator
 
-Place the implementation in the relevant backend and stage. Keep shared image types, configuration, and host-side calculations in `core` or `pipeline`. Use explicit array dtypes and document the array layout, units, interpolation rules, and treatment of values outside the image.
+Place backend-specific implementations under the matching backend and stage, keeping shared image types, configuration, and host-side optimization in `core` or `pipeline`. Use explicit array dtypes and document array layout, physical units, interpolation rules, and out-of-bounds behavior.
 
-CPU kernels should compile in Numba's nopython mode. Parallelize independent work and merge reductions in a numerically stable order. For Metal and CUDA, keep intermediate arrays on the device, combine related operations, and reuse buffers where possible. GPU-to-CPU reads should be limited to control values and final outputs. [Implementation optimizations](optimizations.md) describes the existing implementations.
+- **CPU**: compile hot loops in Numba `nopython` mode, parallelize independent work, and merge reductions in a deterministic, numerically stable order.
+- **GPU (Metal / CUDA)**: keep intermediate arrays on the device, fuse related passes, reuse buffers, and limit host reads to small control values and final outputs.
+- **Buffer ownership**: internal workspaces may be reused within a registration call or level, but arrays returned to callers or passed to callbacks must remain independent copies.
+- **Lazy GPU imports**: keep CPU modules importable without MLX or CuPy, and avoid triggering extra GPU synchronization for logging.
 
-Workspaces belong to a registration call or pyramid level. Functions returning arrays must keep them independent of buffers that later iterations overwrite. Callback data needs the same treatment. CPU modules must remain importable without MLX or CuPy; new logging should use already computed values.
+See [Implementation optimizations](optimizations.md) for patterns used in existing kernels.
 
 ## Testing
 
-The test runner selects groups and individual files:
+Use the test runner to select suites or individual files:
 
 ```bash
 python -B scripts/maintenance/run_tests.py --suite contracts
@@ -31,31 +36,29 @@ python -B scripts/maintenance/run_tests.py --suite cpu-fp32 --pattern test_gauss
 python -B scripts/maintenance/run_tests.py --suite cpu --list
 ```
 
-`cpu` is the default and includes the core, interface, FP64, and FP32 tests. Run GPU tests explicitly on a machine with Metal:
+`cpu` is the default suite (covering core, interface, FP64, and FP32 tests). Run GPU suites on matching hardware:
 
 ```bash
+# Apple Silicon macOS
 python -B scripts/maintenance/run_tests.py --suite metal --pattern test_metal_cc_window32.py
-```
 
-On an NVIDIA system, select the CUDA group:
-
-```bash
+# NVIDIA GPU (or set FAST_ANTS_TEST_CUDA=1 for direct pytest runs)
 python -B scripts/maintenance/run_tests.py --suite cuda
 ```
 
-New numerical tests should include relevant image boundaries, constant images, invalid values, anisotropic spacing, oblique grids, and large origins with small displacements. Compare operators with small reference calculations before evaluating complete registrations. Use [Testing and quality assessment](validation.md) when changing an optimizer, reduction, or field update.
+When adding numerical tests, cover boundary voxels, constant images, invalid values, anisotropic spacing, oblique grids, and large origins with small displacements. Validate individual operators against small references before testing full registrations, and check [registration quality metrics](validation.md) when modifying optimizers, reductions, or field updates.
 
 ## Profiling
 
-The [validation tools](../../validation/README.md) support operator profiling, full-pipeline timing, and saved-output evaluation. Keep inputs, parameters, precision, and thread counts fixed during comparisons. Warm Numba, Metal or CUDA kernels as applicable before measuring repeated execution, and synchronize GPU work before stopping a timer. Measure image reading and writing separately when profiling individual stages.
+The [validation tools](../../validation/README.md) support operator profiling, end-to-end timing, and saved-output evaluation. Hold inputs, parameters, precision, and thread counts fixed when comparing runs, warm up JIT kernels before repeated timing, synchronize GPU work before stopping timers, and separate image I/O from compute when profiling individual stages.
 
-Run only the tests needed for a change. A documentation edit needs Markdown lint and link checks, while changes to interpolation or field composition need numerical tests.
+Run checks proportional to the change: documentation edits need Markdown lint and link checks, while numerical edits need targeted operator and quality tests.
 
 ## Documentation and packaging
 
-Maintain English and Chinese pages together. Keep commands, defaults, filenames, and mathematical notation consistent. Runtime logs and CLI messages are English.
+Keep English and Simplified Chinese documentation synchronized (commands, defaults, filenames, and mathematical notation). Runtime logs and CLI messages are in English.
 
-Use fenced `math` blocks for displayed equations and `$...$` for inline equations. Separate inline equations from adjacent Chinese text or punctuation with a space. Upright labels and function names use `\mathrm{...}`.
+Use fenced `math` blocks for display equations and `$...$` for inline math (with a space between inline math and adjacent Chinese text or punctuation). Use `\mathrm{...}` for upright labels and function names.
 
 ```bash
 npx --yes markdownlint-cli2@0.23.2
@@ -63,6 +66,4 @@ python -B scripts/maintenance/check_markdown_links.py
 python -m build
 ```
 
-Markdown lint requires Node.js. `.markdownlint-cli2.jsonc` defines the editor and command-line rules for the project documentation. It excludes reference sources and build artifacts, disables the line-length limit, and allows `h1` and `div` for README centering.
-
-Check that the wheel includes `common.metal`, `common.cuh`, and the preset JSON files. MRI data, generated results, reference checkouts, and caches are excluded from distribution. Preserve the applicable notices in [NOTICE](../../licenses/NOTICE.md) and the upstream license files.
+Markdown lint requires Node.js and follows `.markdownlint-cli2.jsonc`. Before releasing, verify that the built wheel bundles `common.metal`, `common.cuh`, and the preset JSON files, excludes MRI datasets, generated outputs, and caches, and retains [NOTICE](../../licenses/NOTICE.md) and upstream license files.

@@ -4,58 +4,57 @@
 
 ## Command-line registration
 
-Register the moving image on the fixed image grid using CPU FP64. These commands work in PowerShell and Bash. For the Windows `.venv` installation, replace `fast_ants` with `.\.venv\Scripts\fast_ants.exe`.
+The commands below work in both Bash and PowerShell (on Windows `.venv` installs, replace `fast_ants` with `.\.venv\Scripts\fast_ants.exe`). `python -m fast_ants` invokes the same CLI.
+
+Register a moving image onto the fixed-image grid with CPU FP64:
 
 ```bash
 fast_ants register fixed.nii.gz moving.nii.gz --output registration-cpu --backend cpu --precision fp64 --preset brain-syn --cpu-threads 10
 ```
 
-Use `--precision fp32` for CPU FP32. `python -m fast_ants` runs the same command-line interface.
-
-For NVIDIA CUDA, install the [CUDA dependencies](installation.md#cuda-environment) and run:
+Pass `--precision fp32` for CPU FP32. For NVIDIA CUDA, install the [CUDA dependencies](installation.md#cuda-environment) and run:
 
 ```bash
 fast_ants register fixed.nii.gz moving.nii.gz --output registration-cuda --backend cuda --precision fp32 --preset brain-syn --cpu-threads 10
 ```
 
-On Apple Silicon macOS, use `--backend metal --precision fp32` with the `metal` extra installed.
+On Apple Silicon macOS with the `metal` extra installed, use `--backend metal --precision fp32`.
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--backend` | `cpu` | CPU, Metal, or CUDA execution |
-| `--precision` | `fp64` on CPU; `fp32` on Metal/CUDA | Numerical precision |
-| `--preset` | `brain-syn` | Bundled registration parameters |
-| `--config` | — | Complete custom JSON configuration |
-| `--cpu-threads`, `--threads` | Recipe value; `brain-syn`: 10 | Numba CPU worker count, including CPU work with Metal/CUDA |
-| `--geometry-policy` | `itk_scanner` | Input image geometry handling |
-| `--scaling-policy` | `itk` | Input voxel intensity scaling |
+| `--backend` | `cpu` | Execution backend: `cpu`, `metal`, or `cuda` |
+| `--precision` | `fp64` (CPU), `fp32` (Metal/CUDA) | Numerical precision |
+| `--preset` | `brain-syn` | Bundled registration preset |
+| `--config` | — | Path to a complete custom JSON configuration |
+| `--cpu-threads`, `--threads` | Recipe value (`brain-syn`: 10) | Numba CPU worker count (also used for CPU-side work on Metal/CUDA) |
+| `--geometry-policy` | `itk_scanner` | Input NIfTI geometry policy |
+| `--scaling-policy` | `itk` | Input intensity scaling policy |
 | `--verbose`, `-v` | On | Print English progress and diagnostic logs |
-| `--quiet`, `-q` | Off | Disable progress and verbose diagnostics |
-| `--log-every` | 1 | GPU iteration diagnostic logging interval |
+| `--quiet`, `-q` | Off | Suppress progress and verbose diagnostic logs |
+| `--log-every` | 1 | GPU iteration logging interval |
 
-The output directory must be new. Select a CPU thread count supported by your machine. Metal and CUDA support FP32; CPU supports both precisions. The preset uses random seed 20261022.
-
-`--cpu-threads` overrides the recipe's `threads` value; `--threads` is an alias. It controls Numba CPU workers on every backend. GPU parallelism, image I/O and gzip workers use separate settings.
-
-The default scanner geometry setting requires a scanner-anatomical sform. To use standard NiBabel NIfTI geometry and intensity scaling, add:
+- `--output` must point to a new directory.
+- `--cpu-threads` (alias `--threads`) overrides the recipe's `threads` value and sets the Numba CPU worker count across all backends. GPU parallelism, image I/O, and gzip compression use separate settings.
+- The `brain-syn` preset uses random seed 20261022.
+- The default `itk_scanner` policy expects a scanner-anatomical sform. For standard NiBabel NIfTI handling, pass:
 
 ```bash
 --geometry-policy nifti --scaling-policy nifti
 ```
 
-See [Inputs and outputs](inputs-outputs.md) for details.
+See [Inputs and outputs](inputs-outputs.md) for geometry and coordinate conventions.
 
 ## Registration parameters
 
-`brain-syn` runs four resolution levels: rigid and affine stages with Mattes MI, followed by SyN with local CC. The [Registration configuration](../../configs/README.md) page lists its iteration counts, smoothing, sampling, and convergence parameters.
+The `brain-syn` preset runs a four-level pyramid: rigid and affine stages using Mattes MI, followed by SyN using local CC. See [Registration configuration](../../configs/README.md) for all iteration counts, smoothing sigmas, shrink factors, and convergence thresholds.
 
-To use another configuration, copy [the preset JSON](../../src/fast_ants/presets/brain-syn.json), edit it, and pass its path:
+To customize parameters, copy [the preset JSON](../../src/fast_ants/presets/brain-syn.json), edit it, and pass `--config`:
 
 ```bash
 fast_ants register fixed.nii.gz moving.nii.gz --output registration-custom --backend cpu --precision fp64 --config my-recipe.json --cpu-threads 10
 ```
 
-`--config` replaces the complete preset and is mutually exclusive with `--preset`. The command-line workflow uses dense sampling, linear interpolation, and unmasked images. Histogram matching, winsorization, and inverse-warped intensity output are disabled. Unsupported configuration values produce an error.
+`--config` replaces the entire preset and is mutually exclusive with `--preset`. The CLI workflow uses dense sampling, linear interpolation, and unmasked images, with histogram matching, winsorization, and inverse-warped intensity output disabled.
 
 ## Python API
 
@@ -64,21 +63,20 @@ from fast_ants import load_images, register, register32, register_metal, registe
 
 fixed, moving = load_images(
     ("fixed.nii.gz", "moving.nii.gz"),
-    geometry_policy="itk_scanner", scaling_policy="itk",
+    geometry_policy="itk_scanner",
+    scaling_policy="itk",
 )
 result = register(fixed, moving, output_directory="registration-fp64")
 # result = register32(fixed, moving, output_directory="registration-fp32")
-# result = register_metal(fixed, moving, output_directory="registration-metal",
-#                         verbose=True, log_every=1)
-# result = register_cuda(fixed, moving, output_directory="registration-cuda",
-#                        verbose=True, log_every=1)
+# result = register_metal(fixed, moving, output_directory="registration-metal", verbose=True, log_every=1)
+# result = register_cuda(fixed, moving, output_directory="registration-cuda", verbose=True, log_every=1)
 warped = result.warped
 pull = result.fixed_to_moving
 ```
 
-The API defaults to two resolution levels. Pass `LinearStage` and `SyNStage` objects to set the registration parameters. [The complete-preset example](../../examples/register_api.py) builds the same stages as the CLI.
+The Python API defaults to a two-level schedule; pass `LinearStage` and `SyNStage` objects to customize it. [examples/register_api.py](../../examples/register_api.py) shows how to run the full four-level `brain-syn` preset from Python.
 
-For CPU FP64, supplying `initial_transform` to `register` fixes the affine transform and runs the nonlinear stage. The Metal and CUDA APIs accept `verbose` and `log_every`, with `verbose=False` by default; CPU phase logging is provided by the CLI.
+For CPU FP64, passing `initial_transform` to `register` skips linear fitting and runs SyN directly. `register_metal` and `register_cuda` accept `verbose` (default `False`) and `log_every`.
 
 ### Public functions and types
 
@@ -94,47 +92,39 @@ See [Inputs and outputs](inputs-outputs.md) for transform direction and array la
 
 ## Logging
 
-All runtime logs are English. CLI progress and detailed logging are enabled by default; `--verbose` remains available, and `--quiet` disables them in both the terminal and `console.log`. Errors are still captured. Metal and CUDA report stages, pyramid levels, iteration metrics, convergence values, elapsed time, and stop reasons. CPU CLI output reports loading and registration progress; registration includes output quality checks and writing.
+Runtime logs are in English. CLI progress and diagnostic logging are enabled by default (`--verbose` is kept for compatibility); pass `--quiet` to suppress them in both the terminal and `console.log` while still recording errors.
 
-For Metal and CUDA, interactive terminals show a `tqdm` progress bar for each iterative pyramid level. The bar shows `metric`, `conv`, and `valid`, plus `lr`, `gamma`, and `ls_eval` when the iteration record provides learning rate, gamma, and line-search evaluation count. The final bar includes the stop reason; early convergence retains the actual iteration count against the budget. `tqdm` is included in the package dependencies. Redirected output uses readable text without progress-bar control sequences; `console.log` retains the diagnostic records without terminal animation.
+In interactive terminals, Metal and CUDA display a `tqdm` progress bar per pyramid level showing `metric`, `conv`, and `valid` (plus `lr`, `gamma`, and `ls_eval` when available), along with the stop reason on completion. When output is redirected—and in `console.log`—diagnostics are written as plain text without terminal control sequences.
 
-The iteration table has the following columns:
+Diagnostic rows follow this format:
 
 ```text
 DIAGNOSTIC,Iteration,metricValue,convergenceValue,ITERATION_TIME_INDEX,SINCE_LAST,validPoints,learningRate,gamma,lineSearchEvaluations
 ```
 
-`ITERATION_TIME_INDEX` is elapsed time within the current level; `SINCE_LAST` is the time since the preceding iteration. SyN may report fixed and moving valid-point counts together. `--log-every N` records the first, every Nth, and final GPU iteration; the interactive bar still updates on each iteration callback.
+`ITERATION_TIME_INDEX` is elapsed time within the current level, and `SINCE_LAST` is the duration since the previous iteration. `--log-every N` logs the first, every Nth, and final GPU iteration while keeping the interactive bar updated on every iteration.
 
 ## Gzip output
 
-Compatible scalar/field NIfTI output defaults to lossless gzip level 0 to
-reduce write time for floating-point arrays. Decoded headers and voxel bytes
-are unchanged; files can be larger. Select a compression level in PowerShell:
+To speed up saving large floating-point NIfTI volumes, compatible scalar images and displacement fields default to uncompressed gzip (`level 0`). The decoded headers and voxel values are identical, though files on disk are larger. Set `FAST_ANTS_GZIP_LEVEL` (0–9) to enable compression:
 
 ```powershell
+# PowerShell
 $env:FAST_ANTS_GZIP_LEVEL = "1"
 fast_ants register fixed.nii.gz moving.nii.gz --output registration-compressed --backend cpu --precision fp64 --preset brain-syn --cpu-threads 10
 ```
 
-In Bash on Linux or macOS:
-
 ```bash
+# Bash (Linux / macOS)
 FAST_ANTS_GZIP_LEVEL=1 fast_ants register fixed.nii.gz moving.nii.gz \
   --output registration-compressed --backend cpu --precision fp64 \
   --preset brain-syn --cpu-threads 10
 ```
 
-`FAST_ANTS_GZIP_LEVEL` accepts integers 0 through 9, with default 0.
-`FAST_ANTS_GZIP_BACKEND=auto` uses optional pigz with two workers per file when
-available; `gzip` forces the standard-library path and `pigz` requires the
-executable. Both streaming implementations honor the level and preserve the
-same decoded bytes. Unsupported image layouts retain the NiBabel fallback.
-The CLI records actual backend, version, level and worker count in
-`run.json`. This setting applies to every backend using the shared writer.
+`FAST_ANTS_GZIP_BACKEND` controls the gzip writer: `auto` (default) uses `pigz` with two workers per file when installed, `gzip` forces Python's standard library, and `pigz` requires `pigz` on `PATH`. Unsupported layouts fall back to NiBabel's writer. The CLI records the active writer, level, and worker count in `run.json`.
 
 ## Output and errors
 
-The CLI writes transforms, the warped image, configuration, iteration history, and quality summaries to the output directory. `run.json` records input files, configuration hashes, backend, precision, and thread settings; `console.log` captures terminal output. See [Inputs and outputs](inputs-outputs.md).
+The CLI writes transforms, the warped image, configuration, iteration history, quality summaries, `run.json`, and `console.log` into the output directory (see [Inputs and outputs](inputs-outputs.md)).
 
-Invalid parameters, missing files, unsupported image geometry, or an unavailable GPU device stop the run with an error. GPU failures do not silently select CPU execution. Logs from a failed run remain in its output directory; use a new directory when retrying.
+Invalid arguments, missing files, unsupported image geometry, or an unavailable GPU device exit with an error rather than falling back to CPU. Logs from failed runs remain in the output directory; use a fresh directory when retrying.

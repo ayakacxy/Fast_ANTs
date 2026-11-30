@@ -42,6 +42,6 @@ Markdown checks require Node.js and use `.markdownlint-cli2.jsonc`. The configur
 
 ## Pull requests
 
-Explain the problem, the resulting behavior, and the tests run. Include a reproducible example for bug fixes. For performance changes, include the input dimensions, parameters, precision, thread count, warmup procedure, and timing method. Describe the relevant implementation changes rather than relying on a speedup figure alone.
+Explain the problem, the resulting behavior, and the tests run. Include a reproducible example for bug fixes. For performance changes, report the input dimensions, parameters, precision, thread count, warmup procedure, timing method, and implementation details.
 
 Keep MRI data, generated outputs, caches, credentials, and local configuration out of the package. Preserve applicable copyright and license notices; see [NOTICE](../licenses/NOTICE.md). Runtime logs and CLI messages are English.

@@ -2,15 +2,15 @@
 
 [English](../en/performance.md) · [简体中文](performance.md) · [文档](index.md)
 
-所有测试均使用 `brain-syn` 预设，在 256×256×150 分辨率下将 IXI012-HH-1211 配准到 IXI002-Guys-0828。各平台采用相同的[配准参数](#配准参数)；加速比与同一硬件上相同精度的官方 ANTs 比较：FP32 对应 `--float 1`，FP64 对应 `--float 0`。
+所有基准测试均采用 [`brain-syn` 预设](#配准参数)，将 IXI012-HH-1211 配准到 IXI002-Guys-0828（256×256×150 T1 MRI）。加速比在同一硬件、相同精度下计算：FP32 对应官方 ANTs `--float 1`，FP64 对应 `--float 0`。
 
-计时包含进程启动、模块导入、输入读取、刚体／仿射／SyN 配准、适用后端的 GPU 同步与下载，以及完整写出。Fast ANTs 还包含内置质量检查；官方 ANTs 使用原生写出设置，不执行这项额外计算。外部计时器自身启动不计入。质量指标在计时之外通过同一 CPU FP64 采样器重新应用已保存变换计算，详见[测试与质量评估](validation.md)。
+耗时记录完整进程时间，包括启动、模块导入、图像读取、刚体/仿射/SyN 配准、GPU 同步与回传、结果写出以及 Fast ANTs 内置质量检查（官方 ANTs 使用默认写出，不执行这项额外检查）。配准质量在计时结束后由同一 CPU FP64 采样器统一评估，详见[测试与质量评估](validation.md)。
 
-所有测量均在新进程中依次运行。Windows 和 Linux 取两次测量的中位数：Fast ANTs 各后端先完整预热一次，两轮正式测量使用相反顺序；macOS 各后端使用已有编译缓存测量一次。官方 ANTs 没有单独执行完整预热。温度和后台负载未受控，逐次耗时、完整软件版本和测量记录见各平台的数据链接。
+所有引擎均在新进程中串行运行。Windows 与 Linux 平台上，Fast ANTs 各后端先执行一次不计时的完整预热以生成 JIT 缓存，随后按相反顺序执行两轮正式测量并取中位数；官方 ANTs 为预编译 C++ 程序，直接运行。macOS 平台使用已有编译缓存各测一次。逐次耗时、软件版本及系统环境详见下方数据链接。
 
 ## Windows CUDA 与 CPU，16 线程
 
-Fast ANTs v0.3.0，Windows 11；Intel Core i5-14400F（10 核心 / 16 逻辑 CPU）、32 GB 内存和 RTX 4060 Ti（8 GB 显存）。Numba 和 ITK 使用 16 线程，BLAS 和 OMP 限制为 1；CUDA 运行库 13.2、CuPy 14.2.0、原生 Windows ANTs 2.6.5。
+Fast ANTs v0.3.0，Windows 11；Intel Core i5-14400F（10 核 / 16 线程）、32 GB 内存、RTX 4060 Ti（8 GB 显存）。Numba 与 ITK 使用 16 线程（BLAS/OMP 设为 1）；CUDA 运行库 13.2、CuPy 14.2.0、原生 Windows ANTs 2.6.5。
 
 | 后端 | 完整流程耗时 / s | 加速比 |
 | --- | ---: | ---: |
@@ -20,13 +20,13 @@ Fast ANTs v0.3.0，Windows 11；Intel Core i5-14400F（10 核心 / 16 逻辑 CPU
 | ANTs FP32 | 524.23 | — |
 | ANTs FP64 | 536.38 | — |
 
-另一次 CUDA 单次测量使用空的 CuPy、CUDA 驱动和 Numba 编译缓存目录，耗时 **27.26 s**；文件系统缓存和 GPU 状态未重置。Fast ANTs 使用 Python gzip level 0 写出，每个文件一个写入线程。
+清空 CuPy、CUDA 驱动和 Numba 编译缓存目录后单独运行一次 CUDA，耗时 **27.26 s**。Fast ANTs 使用 Python gzip level 0 写出，每文件单线程写入。
 
 [Windows 测试数据](../assets/benchmarks/windows-native-16t.json) · [Windows 质量结果](validation.md#windows-原始-mri-结果)
 
 ## Linux CUDA 与 CPU，32 线程
 
-Fast ANTs v0.2.0，Linux x86-64；双路 Xeon Gold 6230（40 核心 / 80 逻辑 CPU）和 RTX 2080 Ti（11 GiB 显存）。配准使用 32 线程，BLAS 和 OMP 限制为 1；CuPy 14.2.0、ANTs 2.6.5.dev1。
+Fast ANTs v0.2.0，Linux x86-64；双路 Xeon Gold 6230（40 核 / 80 线程）、RTX 2080 Ti（11 GiB 显存）。配准使用 32 线程（BLAS/OMP 设为 1）；CuPy 14.2.0、ANTs 2.6.5.dev1。
 
 | 后端 | 完整流程耗时 / s | 加速比 |
 | --- | ---: | ---: |
@@ -36,13 +36,13 @@ Fast ANTs v0.2.0，Linux x86-64；双路 Xeon Gold 6230（40 核心 / 80 逻辑 
 | ANTs FP32 | 334.32 | — |
 | ANTs FP64 | 396.34 | — |
 
-每次测量前先读取输入文件以预热文件缓存。Fast ANTs 使用 gzip level 0 写出，可选 pigz 写出器每个文件使用两个工作线程。正式测量前后采样的 CPU 忙碌比例为 0.30%–2.52%。
+每次测量前先预读输入文件以预热系统文件缓存。Fast ANTs 使用 `pigz`（每文件双线程，gzip level 0）写出。测量前后采样的后台 CPU 占用率为 0.30%–2.52%。
 
 [Linux 测试数据](../assets/benchmarks/linux-native-32t.json) · [Linux 质量结果](validation.md#linux-原始-mri-结果)
 
 ## macOS Metal 与 CPU，10 线程
 
-Fast ANTs v0.1.0，macOS 27.0.1 arm64；Apple M5（Mac17,3，10 个逻辑 CPU 核心）。配准使用 10 线程；MLX 0.32.4、ANTs 2.6.5。
+Fast ANTs v0.1.0，macOS 27.0.1 arm64；Apple M5（Mac17,3，10 核）。配准使用 10 线程；MLX 0.32.4、ANTs 2.6.5。
 
 | 后端 | 完整流程耗时 / s | 加速比 |
 | --- | ---: | ---: |
@@ -52,7 +52,7 @@ Fast ANTs v0.1.0，macOS 27.0.1 arm64；Apple M5（Mac17,3，10 个逻辑 CPU �
 | ANTs FP32 | 507.48 | — |
 | ANTs FP64 | 505.85 | — |
 
-SIMD 内核通过小规模算子调用预先编译。CPU FP32 记录到 40 次 Numba 磁盘缓存命中和 1 次未命中，相应编译耗时已计入结果。图像读取使用 `itk_scanner` 几何和 `itk` 强度缩放。
+SIMD 内核通过小规模算子预先编译。CPU FP32 运行期间触发了 1 次 Numba 磁盘缓存未命中（40 次命中、1 次未命中），编译时间已计入总耗时。
 
 [macOS 测试数据](../assets/benchmarks/v0.1.0-native.json) · [macOS 质量结果](validation.md#macos-原始-mri-结果)
 
@@ -64,11 +64,11 @@ SIMD 内核通过小规模算子调用预先编译。CPU FP32 记录到 40 次 N
 | Affine | Mattes MI，32 bins | 1000×500×250×100 | 8×4×2×1 | 3×2×1×0 |
 | SyN | 局部 CC，半径 2 | 100×70×50×20 | 8×4×2×1 | 3×2×1×0 |
 
-使用稠密采样，随机种子为 20261022。SyN 步长为 0.2、更新场方差为 3、总场方差为 0；收敛阈值为 1e-6，窗口为 10，各阶段可在收敛后提前停止。不使用 winsorization 和直方图匹配。
+采用稠密采样，随机种子 20261022；SyN 步长 0.2、更新场方差 3、总场方差 0；收敛阈值 1e-6，窗口 10；关闭 winsorization 和直方图匹配。
 
 ## 复现方法
 
-按[验证工具说明](../../validation/README.zh-CN.md)准备输入。在项目根目录运行以下命令，使用已有缓存对 CPU FP32 测量一次，输出目录需要是新目录：
+按[验证工具说明](../../validation/README.zh-CN.md)准备好公开 IXI 数据后，在项目根目录运行一次 CPU FP32 测量：
 
 ```bash
 python -B validation/benchmarks/measure_fp32_pipeline.py \
@@ -78,11 +78,11 @@ python -B validation/benchmarks/measure_fp32_pipeline.py \
   --output validation/reports/native-cpu-fp32
 ```
 
-测试 Metal 时，在支持的 Apple GPU 上使用 `--engine metal`，并选择另一个输出目录。内核首次调用所需的编译计入耗时。[计时工具](../../validation/README.zh-CN.md)还支持 CPU FP64、官方 ANTs、多次测量和性能分析。
+在 Apple Silicon macOS 上测量 Metal 时改为 `--engine metal` 并指定新的输出目录；若缓存为空，首次编译耗时会计入结果。[验证工具](../../validation/README.zh-CN.md)同样支持 CPU FP64、官方 ANTs、重复测量及性能剖析。
 
 ### Windows 复现方法
 
-完成 [Windows 安装](installation.md#windows-powershell)后，在项目根目录运行以下命令。将 `--ants-registration` 设为实际的 ANTs 路径，按本机配置选择线程数，并使用新的输出目录。
+完成 [Windows 安装](installation.md#windows-powershell)后，在项目根目录运行以下命令（将 `--ants-registration` 指向本机 `antsRegistration.exe`，并使用新的输出目录）：
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m validation.reference_tools.fetch_public_data
@@ -96,4 +96,4 @@ python -B validation/benchmarks/measure_fp32_pipeline.py \
   --threads 16 --output validation/reports/windows-native-16t-quality
 ```
 
-性能测试分别记录空缓存和预热后缓存的运行结果，保留输出供最后一步评估已保存变换。
+脚本会分别记录空缓存和预热缓存的运行耗时，并保留输出文件供最后一步独立质量评估使用。
