@@ -6,17 +6,11 @@
 
 - 三维刚体、仿射与标准 greedy SyN 配准。
 - 线性阶段采用 Mattes 互信息，SyN 阶段采用局部归一化互相关。
-- 支持 CPU FP64、CPU FP32、Apple Metal FP32 和 NVIDIA CUDA FP32 后端（CUDA 最终位移场质量检查使用 FP64）。
-- 多分辨率图像金字塔、ANTs 兼容的仿射与位移场读写、图像重采样及输出质量报告。
+- 支持多线程 Numba CPU（FP64/FP32）、Apple Metal FP32 和 NVIDIA CUDA FP32 后端（CUDA 最终位移场质量检查在设备端使用原生 FP64）。
+- 多分辨率图像金字塔、融合采样／度量／滤波内核、CUDA Graph 捕获以及 ANTs 兼容的仿射与位移场读写。
 - 命令行与 Python 接口、JSON 预设以及英文进度日志。
 
 Windows、Linux 与 macOS 平台实测结果见[性能测试](performance.md)和[测试与质量评估](validation.md)。
-
-## v0.4.0：跨后端算子优化（已发布）
-
-- **CPU FP32 与 FP64**：2D `(z_slab, y_strip)` 确定性可分离 CC、融合 4-slot SIMD Parzen 导数（`p6` / `p12`）与单除法 B-spline 计算、双阈值背景零支撑快跳、内点无钳位索引与卷积，以及面向多线程的整除分块目标。
-- **NVIDIA CUDA FP32**：Z 轴滑窗共享内存可分离 `radius=2` CC、共享内存 Y 轴场滤波、批量设备端 `syn_scale_pair` 控制包消除 SyN 步内同步，以及多子流并发 CUDA Graph 捕获加速 Mattes 互信息。
-- **Apple Metal FP32**：背景零支撑检测、融合 Mattes 采样／直方图路径与位移场算子优化。
 
 ## v0.5.0：质量评估与批处理
 

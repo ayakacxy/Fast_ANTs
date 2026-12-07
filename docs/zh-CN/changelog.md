@@ -4,28 +4,19 @@
 
 ## 0.4.0
 
-全面面向 CPU FP32、CPU FP64、NVIDIA CUDA FP32 与 Apple Metal FP32 后端的算子级与调度级性能优化版本，全程不放松浮点精度契约或数值守卫。
+全面优化 CPU FP32、CPU FP64、NVIDIA CUDA FP32 与 Apple Metal FP32 四个计算后端的核心算子与调度流水线，在保证配准精度与形变正则性的前提下显著缩短端到端运行耗时。
 
-### 三端全链路性能提升（256×256×150 MRI，`brain-syn` 预设）
+### 三端性能提升亮点（256×256×150 T1 MRI，`brain-syn` 预设）
 
-- **Windows 10/11（i5-14400F + RTX 4060 Ti，16 线程）**：CUDA FP32 **6.10 s**（相对官方 ANTs FP32 达 **86.0×**，较 v0.3.0 7.43 s 再快 18%），CPU FP32 **63.39 s**（**8.27×**，原 76.29 s），CPU FP64 **67.76 s**（**7.92×**，原 93.88 s）。
-- **Linux（双路 Xeon Gold 6230 + RTX 2080 Ti，32 线程）**：CUDA FP32 **5.33 s**（相对 ANTs FP32 达 **62.7×**，较 v0.2.0 8.24 s 快 35%），CPU FP32 **36.54 s**（**9.15×**，原 51.79 s），CPU FP64 **37.20 s**（**10.7×**，原 85.58 s，较 v0.2.0 **提速 2.30×**）。若绑定 40 物理核心（`taskset -c 0-39 --cpu-threads 40`），CPU FP32 进一步降至 **31.72 s**（**10.5×**），CPU FP64 降至 **29.72 s**（**13.3×**）。
-- **macOS（Apple M5，10 线程）**：Metal FP32 **14.28 s**（相对 ANTs FP32 达 **35.5×**，较 v0.1.0 15.34 s 更快），CPU FP32 **40.00 s**（**12.7×**，原 42.57 s），CPU FP64 **53.59 s**（**9.44×**，原 60.44 s）。
+- **Windows（i5-14400F + RTX 4060 Ti，16 线程）**：CUDA FP32 降至 **6.10 s**（相对官方 ANTs FP32 达 86.0×，较 v0.3.0 缩短 18%），CPU FP32 **63.39 s**（8.27×，缩短 17%），CPU FP64 **67.76 s**（7.92×，缩短 28%）。
+- **Linux（双路 Xeon Gold 6230 + RTX 2080 Ti，32 线程）**：CUDA FP32 降至 **5.33 s**（62.7×，较 v0.2.0 缩短 35%），CPU FP32 **36.54 s**（9.15×，缩短 29%），CPU FP64 **37.20 s**（10.7×，较 v0.2.0 提速 2.30×）。使用全部 40 颗物理核时，CPU FP32 达到 **31.72 s**（10.5×），CPU FP64 达到 **29.72 s**（13.3×）。
+- **macOS（Apple M5，10 线程）**：Metal FP32 降至 **14.28 s**（35.5×，快于 v0.1.0 的 15.34 s），CPU FP32 **40.00 s**（12.7×，原 42.57 s），CPU FP64 **53.59 s**（9.44×，原 60.44 s）。
 
-### 各后端关键优化
+### 后端核心改进
 
-- **CPU FP32 与 FP64**：
-  - 2D `(z_slab, y_strip)` 确定性可分离无掩膜局部 CC（FP32 `cc_separable.py`、FP64 `cc_pair.py`），线程数无关的行序归约、提纯平面统计、FP32 行内四路 Kahan 求和及内点无钳位偏移索引。
-  - 融合 4-slot SIMD Parzen 导数内核（仿射 `derivative_add_slots4_p12`、刚体 `derivative_add_slots4_p6`）与单次除法 B-spline 计算（`parzen_add4`、`parzen_value_add4`）；双阈值零支撑背景快跳（原始零比例 `>= 0.20` 且腐蚀后支撑比例 `>= 0.10`）；`uint8` 固定分箱快速路径、内点无钳位插值、快速 floor、`error_model='numpy'` 与面向多线程的整除分块目标（`40`–`256`）。
-  - 打包无归一化求逆（保留精确 `r * factor * epsilon` 舍入顺序）、融合缩放复合、按线程分组的高斯递归滤波与复用预处理缓存。
-- **NVIDIA CUDA FP32**：
-  - 面向 `radius=2` 无掩膜 CC 的 Z 轴滑窗共享内存可分离核（`_cc_pair_separable_r2`），支持内联正交与斜交梯度。
-  - 共享内存 Y 轴分块场滤波核（`convolve_field_y_tile`）。
-  - 8-uint32 批量设备端控制包（`syn_scale_pair`）消除 SyN 迭代内主机同步，配合 FP64 `scale_factor_device`、逐比特等价 `scaled_compose_device` 与 `inverse_step_device_nonorm`。
-  - Mattes 互信息多子流并发 CUDA Graph 捕获、斜交网格双阈值 `zero_support32`、每层几何常量缓存、线程局部 `zero_hits`、共享内存变换矩阵与展开参数循环。
-- **Apple Metal FP32**：
-  - 引入零梯度背景支持域快跳（`background.py`）、融合 Mattes 值与导数内核、打包每层常量并优化位移场算子。
-- **新增测试**：补充确定性与数值对照测试模块 `tests/cpu_fp32/test_cc_separable32.py`、`tests/cpu_fp32/test_cpu_fast_ops32.py`、`tests/cpu_fp64/test_fast_fp64_ops.py`、`tests/cuda/test_cuda_fast_ops32.py` 与 `tests/metal/test_metal_mattes_fast32.py`。
+- **CPU FP32 与 FP64**：针对无掩膜图像引入按 `(z, y)` 二维切分的确定性可分离局部 CC（不同线程数下结果一致）；为刚体与仿射阶段融合四路 SIMD Parzen 直方图与导数累加，并将三次 B 样条权重化简为单次向量除法；分箱数不超过 255 时采用 `uint8` 压缩索引并省去内部体素边界截断；增加面向大背景零值区域的梯度邻域跳过；合并逆场步进与缩放复合，改进多核分块负载均衡。
+- **NVIDIA CUDA FP32**：面向 `radius=2` 无掩膜局部 CC 新增沿 Z 轴滑动窗口的共享内存可分离核（内联计算正交与斜交梯度）；新增共享内存 Y 轴分块场平滑核；合并传输 SyN 双方控制参数以消除迭代内主机同步；为 Mattes 互信息引入多子流并发 CUDA Graph 捕获及斜交网格零邻域跳过。
+- **Apple Metal FP32**：新增零梯度背景跳过、打包每层 GPU 常量缓冲、融合 Mattes 值与导数路径并精简位移场更新开销。
 
 ## 0.3.0
 

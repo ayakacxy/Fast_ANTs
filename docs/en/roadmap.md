@@ -6,17 +6,11 @@
 
 - 3D rigid, affine, and standard greedy SyN registration.
 - Mattes mutual information for linear stages and local normalized cross-correlation for SyN.
-- CPU FP64, CPU FP32, Apple Metal FP32, and NVIDIA CUDA FP32 backends (CUDA uses FP64 for final field quality checks).
-- Multiresolution image pyramids, ANTs-compatible affine and displacement-field I/O, image resampling, and output quality summaries.
+- Multithreaded Numba CPU (FP64/FP32), Apple Metal FP32, and NVIDIA CUDA FP32 backends (CUDA computes final field quality checks in native FP64 on the device).
+- Multiresolution image pyramids, fused sampling/metric/filtering kernels, CUDA Graph capture, and ANTs-compatible affine and displacement-field I/O.
 - Command-line and Python interfaces, JSON presets, and English progress logs.
 
 Benchmarks on Windows, Linux, and macOS are reported in [Performance measurements](performance.md) and [Testing and quality assessment](validation.md).
-
-## v0.4.0: cross-backend kernel optimization (released)
-
-- **CPU FP32 and FP64**: 2D `(z_slab, y_strip)` deterministic separable CC, fused 4-slot SIMD Parzen derivatives (`p6` and `p12`) with single-division B-spline evaluation, dual-gate zero-gradient support skipping, interior clamping-free indexing/convolution, and thread-divisible chunk targets.
-- **NVIDIA CUDA FP32**: Z-sliding separable shared-memory `radius=2` CC, shared-memory Y-axis field filtering, batched device-resident `syn_scale_pair` controls removing per-step SyN host syncs, and concurrent child-stream CUDA Graph capture for Mattes MI.
-- **Apple Metal FP32**: Zero-gradient background support checks, fused Mattes sampling/histogram paths, and displacement-field operator improvements.
 
 ## v0.5.0: quality assessment and batch processing
 

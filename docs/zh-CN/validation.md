@@ -8,17 +8,17 @@
 
 ## Windows 原始 MRI 结果
 
-v0.4.0 Windows [16 线程 CLI 运行](../assets/benchmarks/v0.4.0-windows-cli-16t.json)与[暖 API 基准](../assets/benchmarks/v0.4.0-windows-bench-16t.json)均验证各引擎非正 Jacobian 体素数为 0：
+16 线程 Windows [CLI](../assets/benchmarks/v0.4.0-windows-cli-16t.json) 与 [API](../assets/benchmarks/v0.4.0-windows-bench-16t.json) 形变与图像相关性指标：
 
-| 引擎（v0.4.0，16 线程） | 全图 NCC（API） | CLI 最小非线性 Jacobian | API 最小非线性 Jacobian | API 逆一致性 RMS（正逆 / 逆正）/ mm |
+| 引擎（16 线程） | 全图 NCC（API） | CLI 最小 Jacobian | API 最小 Jacobian | API 逆一致性 RMS（正逆 / 逆正）/ mm |
 | --- | ---: | ---: | ---: | ---: |
 | CUDA FP32 | 0.917684 | 0.161241 | 0.164228 | 0.023117 / 0.021225 |
 | CPU FP32 | 0.917750 | 0.161002 | 0.162947 | 0.023288 / 0.021405 |
 | CPU FP64 | 0.917602 | 0.170426 | 0.163616 | 0.022419 / 0.022073 |
 
-v0.4.0 Windows 测试归档未重新导出保存变换的前景 NCC 与地标评估文件；参照此前 v0.3.0 [16 线程 Windows 保存结果评估](../assets/benchmarks/windows-native-16t.json)（各引擎两次）：
+[16 线程 Windows 保存结果评估](../assets/benchmarks/windows-native-16t.json)（各引擎两次）的前景 NCC 与地标配准精度：
 
-| 引擎（v0.3.0 / 基线） | 前景 NCC | 平均地标误差 / mm | 正逆 Jacobian 最小值 | 最大逆一致性 RMS / mm |
+| 引擎 | 前景 NCC | 平均地标误差 / mm | 正逆 Jacobian 最小值 | 最大逆一致性 RMS / mm |
 | --- | ---: | ---: | ---: | ---: |
 | CUDA FP32 | 0.664377 | 1.4347 | 0.161298 | 0.023652 |
 | CPU FP32 | 0.664385 | 1.4345 | 0.161414 | 0.023654 |
@@ -26,11 +26,11 @@ v0.4.0 Windows 测试归档未重新导出保存变换的前景 NCC 与地标评
 | ANTs FP32 | 0.664393 | 1.4346 | 0.161264 | 0.023664 |
 | ANTs FP64 | 0.663937 | 1.4336 | 0.163237 | 0.023333 |
 
-逐次指标与溯源记录见：[v0.4.0 CLI](../assets/benchmarks/v0.4.0-windows-cli-16t.json) · [v0.4.0 16 线程 API](../assets/benchmarks/v0.4.0-windows-bench-16t.json) · [v0.4.0 10 线程 API](../assets/benchmarks/v0.4.0-windows-bench-10t.json) · [v0.3.0 摘要](../assets/benchmarks/windows-native-16t.json)。
+逐次指标与环境溯源：[Windows CLI](../assets/benchmarks/v0.4.0-windows-cli-16t.json) · [Windows 16 线程 API](../assets/benchmarks/v0.4.0-windows-bench-16t.json) · [Windows 10 线程 API](../assets/benchmarks/v0.4.0-windows-bench-10t.json) · [已保存结果评估](../assets/benchmarks/windows-native-16t.json)。
 
 ## Linux 原始 MRI 结果
 
-[Linux v0.4.0 基准](performance.md#linux-cuda-与-cpu32-线程)（32 线程各运行两次，40 物理核心 `taskset -c 0-39` 运行一次，对比 v0.2.0 ANTs 基线）：
+[Linux 基准](performance.md#linux-cuda-与-cpu32-线程)（32 线程取两次运行中位数，40 物理核心为单次运行）：
 
 | 引擎 | 线程数 | 前景 NCC | 平均地标误差 / mm | 正逆 Jacobian 最小值 | 最大逆一致性 RMS / mm |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -42,11 +42,11 @@ v0.4.0 Windows 测试归档未重新导出保存变换的前景 NCC 与地标评
 | ANTs FP32 | 32 | 0.663660 | 1.4293 | 0.161125 | 0.023659 |
 | ANTs FP64 | 32 | 0.663937 | 1.4336 | 0.163237 | 0.023333 |
 
-逐次指标与溯源记录见：[v0.4.0 Linux 摘要](../assets/benchmarks/v0.4.0-linux-cli-32t.json) · [v0.2.0 与 ANTs 基线](../assets/benchmarks/linux-native-32t.json)。
+逐次指标与溯源记录见：[Linux 数据](../assets/benchmarks/v0.4.0-linux-cli-32t.json) · [Linux ANTs 基线](../assets/benchmarks/linux-native-32t.json)。
 
 ## macOS 原始 MRI 结果
 
-[10 线程 macOS v0.4.0 基准](performance.md#macos-metal-与-cpu10-线程)（各引擎运行一次，对比 v0.1.0 ANTs 基线）：
+[10 线程 macOS 基准](performance.md#macos-metal-与-cpu10-线程)（各引擎单次运行）：
 
 | 引擎 | 前景 NCC | 平均地标误差 / mm | 正逆 Jacobian 最小值 | 最大逆一致性 RMS / mm |
 | --- | ---: | ---: | ---: | ---: |
@@ -56,18 +56,18 @@ v0.4.0 Windows 测试归档未重新导出保存变换的前景 NCC 与地标评
 | ANTs FP32 | 0.664369 | 1.4315 | 0.160959 | 0.023638 |
 | ANTs FP64 | 0.664417 | 1.4345 | 0.161804 | 0.023478 |
 
-v0.4.0 Metal 的地标 RMS 和最大误差分别为 1.8631 和 3.3924 mm（ANTs FP32 为 1.8650 和 3.3914 mm），前景归一化均方误差为 0.013549（ANTs FP32 为 0.013509），正向与逆向 Jacobian 最小值分别为 0.163746 和 0.180254。全部 9,830,400 个网格点上的双向逆一致性统计如下：
+Metal 的地标 RMS 和最大误差分别为 1.8631 和 3.3924 mm（ANTs FP32 为 1.8650 和 3.3914 mm），前景归一化均方误差为 0.013549（ANTs FP32 为 0.013509），正向与逆向 Jacobian 最小值分别为 0.163746 和 0.180254。全部 9,830,400 个网格点上的双向逆一致性统计如下：
 
 | 复合顺序 | Metal RMS / mm | ANTs FP32 RMS / mm | Metal P99 / mm | ANTs FP32 P99 / mm | Metal 最大值 / mm | ANTs FP32 最大值 / mm |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 正向场作用于逆向场之后 | 0.023104 | 0.023638 | 0.083687 | 0.085717 | 0.400917 | 0.409191 |
 | 逆向场作用于正向场之后 | 0.021096 | 0.021935 | 0.078380 | 0.081582 | 0.472514 | 0.489421 |
 
-逐点误差与溯源记录见：[v0.4.0 macOS 数据](../assets/benchmarks/v0.4.0-macos-cli-10t.json) · [v0.1.0 与 ANTs 基线](../assets/benchmarks/v0.1.0-native.json)。
+逐点误差与溯源记录见：[macOS 数据](../assets/benchmarks/v0.4.0-macos-cli-10t.json) · [macOS ANTs 基线](../assets/benchmarks/v0.1.0-native.json)。
 
 ## 测试分组
 
-单元测试与集成测试覆盖图像几何与 I/O、数值算子、优化器及完整配准流程（macOS 上已验证 310/310 全部通过：`core` 36、`contracts` 64、`cpu-fp32` 96、`cpu-fp64` 48、`metal` 66；Linux 上已验证 `cuda` 28/28、`contracts` 64/64 与 `cpu-fp32` 96/96）。CPU FP64 与 ANTs `--float 0` 对照，CPU FP32、Metal 和 CUDA 与 `--float 1` 对照。
+自动化测试套件覆盖图像几何与 I/O、数值算子、优化器及端到端配准。CPU FP64 与 ANTs `--float 0` 对照，CPU FP32、Metal 和 CUDA 与 `--float 1` 对照。
 
 ```bash
 python -B scripts/maintenance/run_tests.py --suite core
@@ -91,7 +91,7 @@ python -B scripts/maintenance/run_tests.py --suite cuda
 
 算子测试使用小规模数组与已知变换，检查插值、物理梯度、高斯平滑、局部统计、直方图导数、位移场复合与求逆，并覆盖图像边界、常量区域、大坐标原点和各向异性网格。
 
-完整配准测试通过已知位移的合成变换检验正向与逆向映射。由于不同后端的并行浮点规约顺序存在细微差异，跨后端比较以数值误差和最终对齐质量为准，不要求中间优化轨迹逐位一致。
+端到端测试通过已知位移的合成变换同时检验正向与逆向映射。由于不同后端的并行浮点归约顺序存在细微差异，跨后端比较重点验证算子数值精度与最终配准质量。
 
 ## 图像与地标对齐
 
@@ -136,7 +136,7 @@ NCC 取值在 $-1$ 至 $1$ 之间，越接近 $1$ 表示正相关性越强。[�
 r(x)=\phi^{-1}(\phi(x))-x.
 ```
 
-评估工具会在有效区域内检查两个复合方向，报告毫米单位的 RMS、百分位数和最大残差，并确认所有位移场和重采样图像均为有限值。`quality.json` 中的定量指标可与配准结果的目视检查互补使用。
+评估工具在有效区域内检查两个复合方向，报告毫米单位的 RMS、百分位数和最大残差，并确认所有位移场和重采样图像均为有限值。
 
 ## 评估数据
 

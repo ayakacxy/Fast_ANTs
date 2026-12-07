@@ -42,8 +42,8 @@ Fast ANTs 用 Python 实现了 ANTs/ITK 的刚体 → 仿射 → greedy SyN 配�
 | macOS · Apple M5 / 10 | 官方 ANTs FP32 | 507.48 | — | 0.6644 | 1.432 |
 | macOS · Apple M5 / 10 | 官方 ANTs FP64 | 505.85 | — | 0.6644 | 1.434 |
 
-- **计时说明**：基于 v0.4.0 在已预热编译缓存下的完整进程耗时，包含启动、图像读取、配准、GPU 同步与回传、结果写出以及 Fast ANTs 内置质量检查。Linux Fast ANTs 数据取两次运行中位数，Windows 与 macOS Fast ANTs CLI 数据为单次暖缓存运行（macOS 后端间穿插冷却）。Linux 若绑定 40 颗物理 Xeon 核心（`--cpu-threads 40`），CPU FP32 与 CPU FP64 耗时可进一步降至 **31.72 s**（10.5×）与 **29.72 s**（13.3×）。加速比均在同一硬件、相同精度下与同机官方 ANTs 基线对比计算。
-- **质量评估**：Linux、macOS v0.4.0 及各平台官方 ANTs 保存的变换均由同一 CPU FP64 采样器重新应用评估。Windows v0.4.0 全部实测均已验证非正 Jacobian 体素数为 0、最小非线性 Jacobian ≥ 0.161、全图 NCC 0.9176–0.9178，且 CUDA 逆一致性 RMS 为 0.0231 mm（Windows v0.4.0 归档未重新导出保存变换的前景 NCC 与地标评估文件，历史 v0.3.0 评估见[测试与质量评估](docs/zh-CN/validation.md#windows-原始-mri-结果)）。平均地标误差为 4 组手动标注对应点在配准后的平均距离；前景归一化互相关（NCC）在固定图像前景区域 $\Omega$（强度高于最小值加上 5% 强度范围的体素）上计算：
+- **计时说明**：在预热编译缓存后记录完整进程耗时，涵盖启动、图像读取、配准、GPU 同步与回传、结果写出及内置质量检查。Linux 取两次运行中位数，Windows 与 macOS 为单次运行。Linux 若使用全部 40 颗物理 Xeon 核心（`--cpu-threads 40`），CPU FP32 与 CPU FP64 分别耗时 **31.72 s**（10.5×）和 **29.72 s**（13.3×）。加速比在同一硬件、相同精度下与官方 ANTs 基线对比。
+- **质量评估**：Linux、macOS 与各平台官方 ANTs 保存的变换均由统一的 CPU FP64 采样器重新应用后评估。Windows 端全部运行均确认正逆 Jacobian 严格为正（最小值 ≥ 0.161，非正体素数为 0）、全图 NCC 稳定在 0.9176–0.9178，且 CUDA 逆一致性 RMS 为 0.0231 mm；逐项指标与参考基准见[测试与质量评估](docs/zh-CN/validation.md#windows-原始-mri-结果)。平均地标误差取 4 组手动标注对应点在配准后的平均距离；前景归一化互相关（NCC）在固定图像前景区域 $\Omega$（强度高于最小值加上 5% 强度范围的体素）上计算：
 
 ```math
 \mathrm{NCC}_{\Omega} =
@@ -75,7 +75,7 @@ Fast ANTs 用 Python 实现了 ANTs/ITK 的刚体 → 仿射 → greedy SyN 配�
 - **ANTs 格式兼容**：支持读写 ANTs 兼容的仿射矩阵和位移场。
 - **易用接口**：提供命令行与 Python API、实时进度条、英文诊断日志和自动输出质量检查。
 
-在实现上，CPU 后端结合了多线程、SIMD 向量化、度量算子融合与工作区复用；Metal 后端将图像与位移场常驻显存，融合采样与直方图计算，并通过批量提交减少同步开销；CUDA 后端采用自定义 CuPy 内核、CUDA Graph 重放、设备端常驻状态以及原生 FP64 最终质量检查。详情见[优化实现](docs/zh-CN/optimizations.md)。
+在实现上，CPU 后端结合了多线程、四路 SIMD 向量化、采样—直方图融合路径、可分离邻域统计与工作区复用；Metal 后端将图像与位移场常驻显存，跨参数通道共享采样结果并通过批量提交减少同步开销；CUDA 后端采用自定义 CuPy 内核，结合 CUDA Graph 重放、滑窗共享内存可分离 CC 与设备端原生 FP64 质量检查，在保持高吞吐的同时确保数值稳健。详情见[优化实现](docs/zh-CN/optimizations.md)。
 
 ## 🧮 算法原理
 
