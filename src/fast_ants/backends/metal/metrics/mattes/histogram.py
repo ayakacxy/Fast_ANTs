@@ -173,6 +173,96 @@ class DeviceHistogram32:
     bad_blocks: int
 
 
+@dataclass(frozen=True)
+class AdaptiveBinTasks:
+    """Balanced CSR row-block tasks for nonzero fixed-histogram bins."""
+
+    rows: object
+    begins: object
+    ends: object
+    row_offsets: object
+    task_count: int
+    size: int
+    bins: int
+    tile: int
+
+
+def adaptive_bin_tasks(ctx, plan, tile=4096):
+    """Build balanced per-row [begin,end) tasks from cached CSR offsets."""
+    if not isinstance(plan, FixedBinPlan):
+        raise ValueError('Adaptive bin tasks require a fixed-bin plan')
+    tile = max(512, int(tile))
+    host_offsets = ctx.control(plan.offsets, 'fixed_bin_offsets', plan.bins + 1)
+    rows, begins, ends = [], [], []
+    row_offsets = [0]
+    for row in range(plan.bins):
+        start = int(host_offsets[row])
+        stop = int(host_offsets[row + 1])
+        for pos in range(start, stop, tile):
+            rows.append(row)
+            begins.append(pos)
+            ends.append(min(pos + tile, stop))
+        row_offsets.append(len(rows))
+    count = len(rows)
+    if count == 0:
+        raise ValueError('Adaptive bin tasks require at least one sample')
+    return AdaptiveBinTasks(
+        rows=ctx.upload(rows, 'adaptive_task_rows', np.uint32),
+        begins=ctx.upload(begins, 'adaptive_task_begins', np.uint32),
+        ends=ctx.upload(ends, 'adaptive_task_ends', np.uint32),
+        row_offsets=ctx.upload(row_offsets, 'adaptive_row_offsets', np.uint32),
+        task_count=count,
+        size=plan.size,
+        bins=plan.bins,
+        tile=tile,
+    )
+
+
+def merge_task_controls(ctx, sums, counts, badflags, tasks, bins, parameters):
+    """Merge adaptive per-task [bins,channels] slices into packed uint32 controls."""
+    channels = parameters + 1
+    size = bins * bins * channels
+    bad_size = badflags.size
+    bad_blocks = (bad_size + 255) // 256
+    packed_size = size + bins + 1 + bad_blocks
+    source = '''
+      uint i = thread_position_in_grid.x;
+      uint B = meta[0], K = meta[1], S = meta[2], BK = B * K;
+      if (i < S) {
+        uint row = i / BK, col = i % BK;
+        uint t0 = row_offsets[row], t1 = row_offsets[row + 1u];
+        float2 total = float2(0);
+        for (uint t = t0; t < t1; t++)
+          total = compensated(total, data[t * BK + col]);
+        out0[i] = as_type<uint>(total.x);
+      } else if (i < S + B + 1u) {
+        uint j = i - S, total = 0;
+        if (j < B) {
+          uint t0 = row_offsets[j], t1 = row_offsets[j + 1u];
+          for (uint t = t0; t < t1; t++) total += counts[t];
+        } else {
+          for (uint t = 0; t < meta[3]; t++) total += counts[t];
+        }
+        out0[i] = total;
+      } else {
+        uint begin = (i - S - B - 1u) * 256u, flag = 0;
+        for (uint j = begin; j < metal::min(meta[4], begin + 256u); j++)
+          flag |= badflags[j];
+        out0[i] = flag;
+      }'''
+    packed = ctx.call(
+        'task_packed_controls32',
+        source,
+        {'data': sums, 'counts': counts, 'badflags': badflags,
+         'row_offsets': tasks.row_offsets,
+         'meta': ctx.meta(bins, channels, size, tasks.task_count, bad_size)},
+        [(packed_size,)],
+        packed_size,
+        [mx.uint32],
+    )
+    return DeviceHistogram32(packed, int(bins), int(parameters), int(bad_blocks))
+
+
 def merge_histogram_controls(ctx, sums, counts, bins, parameters, chunks, *,
                              sample_count=None, badflags=None,
                              derive_total_from_rows=False, return_device=False):

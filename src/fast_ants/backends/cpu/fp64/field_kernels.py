@@ -27,9 +27,13 @@ def _component(data, c, x0, x1, y0, y1, z0, z1, dx, dy, dz):
 @njit(cache=True, fastmath=False, inline="always")
 def _vector(data, x, y, z):
     _, nz, ny, nx = data.shape
-    x, y, z = min(max(x,0.),nx-1), min(max(y,0.),ny-1), min(max(z,0.),nz-1)
-    x0,y0,z0 = int(math.floor(x)),int(math.floor(y)),int(math.floor(z))
-    x1,y1,z1 = min(x0+1,nx-1),min(y0+1,ny-1),min(z0+1,nz-1)
+    if 0. <= x < nx - 1 and 0. <= y < ny - 1 and 0. <= z < nz - 1:
+        x0,y0,z0 = int(x),int(y),int(z)
+        x1,y1,z1 = x0+1,y0+1,z0+1
+    else:
+        x, y, z = min(max(x,0.),nx-1), min(max(y,0.),ny-1), min(max(z,0.),nz-1)
+        x0,y0,z0 = int(math.floor(x)),int(math.floor(y)),int(math.floor(z))
+        x1,y1,z1 = min(x0+1,nx-1),min(y0+1,ny-1),min(z0+1,nz-1)
     dx,dy,dz = x-x0,y-y0,z-z0
     return (_component(data,0,x0,x1,y0,y1,z0,z1,dx,dy,dz),
             _component(data,1,x0,x1,y0,y1,z0,z1,dx,dy,dz),
@@ -88,32 +92,50 @@ def _inverse_step_row(inverse, residual, norms, maximum, epsilon, enforce_bounda
 @njit(cache=True, fastmath=False)
 def _jacobian_determinants_row(field, inverse_linear, z, y, output):
     _, nz, ny, nx = field.shape
-    sizes = (nx, ny, nz)
+    i00, i01, i02 = inverse_linear[0, 0], inverse_linear[0, 1], inverse_linear[0, 2]
+    i10, i11, i12 = inverse_linear[1, 0], inverse_linear[1, 1], inverse_linear[1, 2]
+    i20, i21, i22 = inverse_linear[2, 0], inverse_linear[2, 1], inverse_linear[2, 2]
+    ylo, yhi = max(y - 1, 0), min(y + 1, ny - 1)
+    zlo, zhi = max(z - 1, 0), min(z + 1, nz - 1)
+    inv_dy = 1.0 / (yhi - ylo) if yhi != ylo else 0.0
+    inv_dz = 1.0 / (zhi - zlo) if zhi != zlo else 0.0
     for x in range(nx):
-        d_index = np.zeros((3, 3), dtype=np.float64)
-        for axis in range(3):
-            index = (x, y, z)[axis]
-            lo, hi = (max(index - 1, 0), min(index + 1, sizes[axis] - 1))
-            if lo == hi:
-                continue
-            for c in range(3):
-                if axis == 0:
-                    delta = field[c, z, y, hi] - field[c, z, y, lo]
-                elif axis == 1:
-                    delta = field[c, z, hi, x] - field[c, z, lo, x]
-                else:
-                    delta = field[c, hi, y, x] - field[c, lo, y, x]
-                d_index[c, axis] = delta / (hi - lo)
-        j = np.empty((3, 3), dtype=np.float64)
-        for c in range(3):
-            for d in range(3):
-                value = 0.0
-                for k in range(3):
-                    value += d_index[c, k] * inverse_linear[k, d]
-                j[c, d] = value
-        for c in range(3):
-            j[c, c] += 1.0
-        output[z, y, x] = j[0, 0] * (j[1, 1] * j[2, 2] - j[1, 2] * j[2, 1]) - j[0, 1] * (j[1, 0] * j[2, 2] - j[1, 2] * j[2, 0]) + j[0, 2] * (j[1, 0] * j[2, 1] - j[1, 1] * j[2, 0])
+        xlo, xhi = max(x - 1, 0), min(x + 1, nx - 1)
+        if xhi != xlo:
+            dx_den = float(xhi - xlo)
+            d00 = (field[0, z, y, xhi] - field[0, z, y, xlo]) / dx_den
+            d10 = (field[1, z, y, xhi] - field[1, z, y, xlo]) / dx_den
+            d20 = (field[2, z, y, xhi] - field[2, z, y, xlo]) / dx_den
+        else:
+            d00 = d10 = d20 = 0.0
+        if yhi != ylo:
+            dy_den = float(yhi - ylo)
+            d01 = (field[0, z, yhi, x] - field[0, z, ylo, x]) / dy_den
+            d11 = (field[1, z, yhi, x] - field[1, z, ylo, x]) / dy_den
+            d21 = (field[2, z, yhi, x] - field[2, z, ylo, x]) / dy_den
+        else:
+            d01 = d11 = d21 = 0.0
+        if zhi != zlo:
+            dz_den = float(zhi - zlo)
+            d02 = (field[0, zhi, y, x] - field[0, zlo, y, x]) / dz_den
+            d12 = (field[1, zhi, y, x] - field[1, zlo, y, x]) / dz_den
+            d22 = (field[2, zhi, y, x] - field[2, zlo, y, x]) / dz_den
+        else:
+            d02 = d12 = d22 = 0.0
+        j00 = d00 * i00 + d01 * i10 + d02 * i20 + 1.0
+        j01 = d00 * i01 + d01 * i11 + d02 * i21
+        j02 = d00 * i02 + d01 * i12 + d02 * i22
+        j10 = d10 * i00 + d11 * i10 + d12 * i20
+        j11 = d10 * i01 + d11 * i11 + d12 * i21 + 1.0
+        j12 = d10 * i02 + d11 * i12 + d12 * i22
+        j20 = d20 * i00 + d21 * i10 + d22 * i20
+        j21 = d20 * i01 + d21 * i11 + d22 * i21
+        j22 = d20 * i02 + d21 * i12 + d22 * i22 + 1.0
+        output[z, y, x] = (
+            j00 * (j11 * j22 - j12 * j21)
+            - j01 * (j10 * j22 - j12 * j20)
+            + j02 * (j10 * j21 - j11 * j20)
+        )
 
 
 
@@ -283,9 +305,13 @@ def _component_packed(data, c, x0, x1, y0, y1, z0, z1, dx, dy, dz):
 @njit(cache=True, fastmath=False, inline="always")
 def _vector_packed(data, x, y, z):
     nz, ny, nx, _ = data.shape
-    x, y, z = min(max(x,0.),nx-1), min(max(y,0.),ny-1), min(max(z,0.),nz-1)
-    x0,y0,z0 = int(math.floor(x)),int(math.floor(y)),int(math.floor(z))
-    x1,y1,z1 = min(x0+1,nx-1),min(y0+1,ny-1),min(z0+1,nz-1)
+    if 0. <= x < nx - 1 and 0. <= y < ny - 1 and 0. <= z < nz - 1:
+        x0,y0,z0 = int(x),int(y),int(z)
+        x1,y1,z1 = x0+1,y0+1,z0+1
+    else:
+        x, y, z = min(max(x,0.),nx-1), min(max(y,0.),ny-1), min(max(z,0.),nz-1)
+        x0,y0,z0 = int(math.floor(x)),int(math.floor(y)),int(math.floor(z))
+        x1,y1,z1 = min(x0+1,nx-1),min(y0+1,ny-1),min(z0+1,nz-1)
     dx,dy,dz = x-x0,y-y0,z-z0
     return (_component_packed(data,0,x0,x1,y0,y1,z0,z1,dx,dy,dz),
             _component_packed(data,1,x0,x1,y0,y1,z0,z1,dx,dy,dz),
@@ -472,3 +498,145 @@ def pack_field_into(values,packed):
         for x in range(nx):
             for c in range(3):packed[z,y,x,c]=values[c,z,y,x]
     return packed
+
+
+@njit(cache=True, fastmath=False)
+def _inversion_update_nonorm_row(inverse, residual, sx, sy, sz, maximum, epsilon,
+                                 enforce_boundary, z, y, output):
+    _, nz, ny, nx = inverse.shape
+    finite = True
+    limit = epsilon * maximum
+    boundary_yz = y == 0 or z == 0 or (y == ny - 1) or (z == nz - 1)
+    for x in range(nx):
+        v0 = residual[0, z, y, x]
+        v1 = residual[1, z, y, x]
+        v2 = residual[2, z, y, x]
+        q0, q1, q2 = v0 / sx, v1 / sy, v2 / sz
+        norm = math.sqrt(q0 * q0 + q1 * q1 + q2 * q2)
+        factor = limit / norm if norm > limit else 1.0
+        scale = factor * epsilon
+        if enforce_boundary and (boundary_yz or x == 0 or x == nx - 1):
+            output[0, z, y, x] = 0.0
+            output[1, z, y, x] = 0.0
+            output[2, z, y, x] = 0.0
+        else:
+            o0 = inverse[0, z, y, x] - v0 * scale
+            o1 = inverse[1, z, y, x] - v1 * scale
+            o2 = inverse[2, z, y, x] - v2 * scale
+            output[0, z, y, x] = o0
+            output[1, z, y, x] = o1
+            output[2, z, y, x] = o2
+            if not (math.isfinite(o0) and math.isfinite(o1) and math.isfinite(o2)):
+                finite = False
+    return finite
+
+
+@njit(cache=True, fastmath=False, parallel=True)
+def _inversion_update_nonorm_into(inverse, residual, spacing, maximum, epsilon,
+                                  enforce_boundary, output, finite, use_parallel):
+    _, nz, ny, nx = inverse.shape
+    sx, sy, sz = spacing[0], spacing[1], spacing[2]
+    if not use_parallel:
+        for row in range(nz * ny):
+            finite[row // ny, row % ny] = _inversion_update_nonorm_row(
+                inverse, residual, sx, sy, sz, maximum, epsilon, enforce_boundary,
+                row // ny, row % ny, output)
+    else:
+        for task in prange(nz * ny):
+            row = np.int64(task)
+            finite[row // ny, row % ny] = _inversion_update_nonorm_row(
+                inverse, residual, sx, sy, sz, maximum, epsilon, enforce_boundary,
+                row // ny, row % ny, output)
+    return output, finite
+
+
+@njit(cache=True, fastmath=False, inline="always")
+def _component_scaled(data, scale, c, x0, x1, y0, y1, z0, z1, dx, dy, dz):
+    a0, b0 = data[c, z0, y0, x0] * scale, data[c, z0, y1, x0] * scale
+    c0, d0 = data[c, z1, y0, x0] * scale, data[c, z1, y1, x0] * scale
+    a = fma64(data[c, z0, y0, x1] * scale - a0, dx, a0)
+    b = fma64(data[c, z0, y1, x1] * scale - b0, dx, b0)
+    cc = fma64(data[c, z1, y0, x1] * scale - c0, dx, c0)
+    d = fma64(data[c, z1, y1, x1] * scale - d0, dx, d0)
+    lower, upper = fma64(b - a, dy, a), fma64(d - cc, dy, cc)
+    return fma64(upper - lower, dz, lower)
+
+
+@njit(cache=True, fastmath=False, inline="always")
+def _vector_scaled(data, scale, x, y, z):
+    _, nz, ny, nx = data.shape
+    x, y, z = min(max(x, 0.), nx - 1), min(max(y, 0.), ny - 1), min(max(z, 0.), nz - 1)
+    x0, y0, z0 = int(math.floor(x)), int(math.floor(y)), int(math.floor(z))
+    x1, y1, z1 = min(x0 + 1, nx - 1), min(y0 + 1, ny - 1), min(z0 + 1, nz - 1)
+    dx, dy, dz = x - x0, y - y0, z - z0
+    return (_component_scaled(data, scale, 0, x0, x1, y0, y1, z0, z1, dx, dy, dz),
+            _component_scaled(data, scale, 1, x0, x1, y0, y1, z0, z1, dx, dy, dz),
+            _component_scaled(data, scale, 2, x0, x1, y0, y1, z0, z1, dx, dy, dz))
+
+
+@njit(cache=True, fastmath=False)
+def _scaled_compose_arrays_row(outer, outer_scale, inner, inner_linear, inner_origin,
+                               outer_origin, outer_inverse, world_rounding, z, y, output, valid):
+    _, nz, ny, nx = inner.shape
+    _, oz, oy, ox = outer.shape
+    il00, il01, il02 = inner_linear[0, 0], inner_linear[0, 1], inner_linear[0, 2]
+    il10, il11, il12 = inner_linear[1, 0], inner_linear[1, 1], inner_linear[1, 2]
+    il20, il21, il22 = inner_linear[2, 0], inner_linear[2, 1], inner_linear[2, 2]
+    oi00, oi01, oi02 = outer_inverse[0, 0], outer_inverse[0, 1], outer_inverse[0, 2]
+    oi10, oi11, oi12 = outer_inverse[1, 0], outer_inverse[1, 1], outer_inverse[1, 2]
+    oi20, oi21, oi22 = outer_inverse[2, 0], outer_inverse[2, 1], outer_inverse[2, 2]
+    io0, io1, io2 = inner_origin[0], inner_origin[1], inner_origin[2]
+    oo0, oo1, oo2 = outer_origin[0], outer_origin[1], outer_origin[2]
+    py0 = io0 + il01 * y + il02 * z
+    py1 = io1 + il11 * y + il12 * z
+    py2 = io2 + il21 * y + il22 * z
+    for x in range(nx):
+        p0 = py0 + il00 * x
+        u0 = inner[0, z, y, x]
+        p1 = py1 + il10 * x
+        u1 = inner[1, z, y, x]
+        p2 = py2 + il20 * x
+        u2 = inner[2, z, y, x]
+        if world_rounding:
+            l0 = p0 + u0 - oo0
+            l1 = p1 + u1 - oo1
+            l2 = p2 + u2 - oo2
+        else:
+            l0 = (io0 - oo0) + il00 * x + il01 * y + il02 * z + u0
+            l1 = (io1 - oo1) + il10 * x + il11 * y + il12 * z + u1
+            l2 = (io2 - oo2) + il20 * x + il21 * y + il22 * z + u2
+        i0 = 0.0 + oi00 * l0 + oi01 * l1 + oi02 * l2
+        i1 = 0.0 + oi10 * l0 + oi11 * l1 + oi12 * l2
+        i2 = 0.0 + oi20 * l0 + oi21 * l1 + oi22 * l2
+        good = inside(i0, i1, i2, ox, oy, oz)
+        valid[z, y, x] = good
+        if good:
+            d0, d1, d2 = _vector_scaled(outer, outer_scale, i0, i1, i2)
+        else:
+            d0, d1, d2 = 0.0, 0.0, 0.0
+        if world_rounding:
+            output[0, z, y, x] = p0 + u0 + d0 - p0
+            output[1, z, y, x] = p1 + u1 + d1 - p1
+            output[2, z, y, x] = p2 + u2 + d2 - p2
+        else:
+            output[0, z, y, x] = u0 + d0
+            output[1, z, y, x] = u1 + d1
+            output[2, z, y, x] = u2 + d2
+
+
+@njit(cache=True, fastmath=False, parallel=True)
+def scaled_compose_arrays_into(outer, outer_scale, inner, inner_linear, inner_origin,
+                             outer_origin, outer_inverse, world_rounding, output, valid, use_parallel):
+    _, nz, ny, nx = inner.shape
+    if use_parallel:
+        for task in prange(nz * ny):
+            row = np.int64(task)
+            _scaled_compose_arrays_row(
+                outer, outer_scale, inner, inner_linear, inner_origin,
+                outer_origin, outer_inverse, world_rounding, row // ny, row % ny, output, valid)
+    else:
+        for row in range(nz * ny):
+            _scaled_compose_arrays_row(
+                outer, outer_scale, inner, inner_linear, inner_origin,
+                outer_origin, outer_inverse, world_rounding, row // ny, row % ny, output, valid)
+    return output, valid

@@ -8,8 +8,10 @@ from fast_ants.backends.cpu.fp32.metrics.cc_queue import cc_pair_gradient32
 from fast_ants.backends.cpu.fp32.norms import maximum_vector32
 
 from fast_ants.backends.cpu.fp32.inverse import InverseWorkspace32
+from fast_ants.backends.cpu.fp32.inverse import pack_field32_into
 from fast_ants.backends.cpu.fp32.inverse import residual32_into
 from fast_ants.backends.cpu.fp32.inverse import update32_into
+from fast_ants.backends.cpu.fp32.inverse import update32_nonorm_into
 
 from fast_ants.backends.cpu.fp32.dense_kernels import warp32 as image_warp32
 from fast_ants.backends.cpu.fp32.dense_kernels import gradient32 as image_gradient32
@@ -52,6 +54,20 @@ def compose_fields32(outer,inner,*,_output=None):
         if np.shares_memory(_output,outer.data) or np.shares_memory(_output,inner.data):
             raise ValueError('Composition output cannot overwrite an input field')
         values=k.compose_into32(outer.data,inner.data,array32(index_linear),array32(offset),array32(inverse),_output)
+    return DisplacementField(values,inner.grid)
+
+
+def scaled_compose_fields32(outer,outer_scale,inner,*,_output=None):
+    """Compose ``(outer_scale * outer) o inner`` without scaling outer into DRAM."""
+    require32(outer.data);require32(inner.data)
+    inverse=outer.grid.lps_to_index[:3,:3]
+    index_linear=inverse@inner.grid.index_to_lps[:3,:3]
+    offset=inverse@(inner.grid.origin-outer.grid.origin)
+    output=np.empty(inner.data.shape,np.float32) if _output is None else _field_output32(_output,inner.data.shape)
+    if np.shares_memory(output,outer.data) or np.shares_memory(output,inner.data):
+        raise ValueError('Composition output cannot overwrite an input field')
+    values=k.scaled_compose_into32(outer.data,np.float32(outer_scale),inner.data,
+                                   array32(index_linear),array32(offset),array32(inverse),output)
     return DisplacementField(values,inner.grid)
 
 
@@ -102,16 +118,17 @@ def invert_field32(field,initial=None,*,max_iterations=20,mean_tolerance=.001,ma
     # Tolerances are CPU control quantities: quantizing .1 itself to FP32 can
     # change an equality into a different stopping condition.
     mean_limit,max_limit=float(mean_tolerance),float(max_tolerance)
+    packed_outer=pack_field32_into(field.data,workspace.packed) if (max_iterations>0 and workspace.packed is not None) else None
     for i in range(max_iterations):
         residual,norms,mean,maximum=residual32_into(field.data,current,inverse_linear,
-            spacing,workspace,mean_tolerance=mean_limit)
+            spacing,workspace,mean_tolerance=mean_limit,store_norms=False,packed_outer=packed_outer)
         mean_control,max_control=float(mean),float(maximum)
         guard_mean=abs(mean_control-mean_limit)<=8*np.finfo(np.float32).eps*max(mean_control,mean_limit,np.finfo(np.float32).tiny)
         guard_max=abs(max_control-max_limit)<=8*np.finfo(np.float32).eps*max(max_control,max_limit,np.finfo(np.float32).tiny)
         if guard_mean or guard_max:
             if guard_max:max_control=_maximum_control32(DisplacementField(residual,field.grid))
         epsilon=np.float32(.75 if i==0 else .5)
-        current=update32_into(current,residual,norms,np.float32(maximum),epsilon,
+        current=update32_nonorm_into(current,residual,spacing,np.float32(maximum),epsilon,
             bool(enforce_boundary),workspace,output=owned)
         history.append({'iteration':i+1,'mean_scaled_error_before_update':float(mean),
                         'max_scaled_error_before_update':float(maximum),'epsilon':float(epsilon),
@@ -123,7 +140,10 @@ def invert_field32(field,initial=None,*,max_iterations=20,mean_tolerance=.001,ma
             reason='maximum_error_threshold' if max_control<=max_limit else 'mean_error_threshold'
             break
     if _evaluate_final_residual:
-        _,_,mean,maximum=residual32_into(field.data,current,inverse_linear,spacing,workspace,store_residual=False)
+        if max_iterations==0 and workspace.packed is not None:
+            packed_outer=pack_field32_into(field.data,workspace.packed)
+        _,_,mean,maximum=residual32_into(field.data,current,inverse_linear,spacing,workspace,
+                                         store_residual=False,store_norms=False,packed_outer=packed_outer)
         final_residual={'mean_spacing_scaled_norm':float(mean),'max_spacing_scaled_norm':float(maximum)}
     else:
         # This additional diagnostic pass is not used by the inverse-update

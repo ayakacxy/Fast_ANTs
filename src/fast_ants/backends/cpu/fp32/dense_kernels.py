@@ -49,9 +49,9 @@ def _field_tap32(output, correction, c, z, y, x, value):
 
 
 @njit(cache=True, fastmath=False, inline='always')
-def _field_axis_row32(values, kernel, dimension, original, weight, mix, c, z, y, output):
+def _field_axis_row32(values, kernel, dimension, original, weight, mix, skip_original, c, z, y, output, correction):
     _, nz, ny, nx = values.shape
-    correction = np.zeros(nx, np.float32)
+    correction.fill(ZERO)
     for x in range(nx):
         output[c, z, y, x] = ZERO
     radius = kernel.size // 2
@@ -80,28 +80,41 @@ def _field_axis_row32(values, kernel, dimension, original, weight, mix, c, z, y,
             for x in range(nx):
                 _field_tap32(output, correction, c, z, y, x, coefficient * values[c, source_z, y, np.uint64(x)])
     if mix:
-        for x in range(nx):
-            boundary = x == 0 or y == 0 or z == 0 or x == nx - 1 or y == ny - 1 or z == nz - 1
-            output[c, z, y, x] = (ZERO if boundary else
-                output[c, z, y, x] * weight + original[c, z, y, x] * (ONE - weight))
+        if skip_original:
+            edge_zy = y == 0 or z == 0 or y == ny - 1 or z == nz - 1
+            if edge_zy:
+                for x in range(nx):
+                    output[c, z, y, x] = ZERO
+            else:
+                output[c, z, y, 0] = ZERO
+                output[c, z, y, nx - 1] = ZERO
+        else:
+            one_minus_weight = ONE - weight
+            for x in range(nx):
+                boundary = x == 0 or y == 0 or z == 0 or x == nx - 1 or y == ny - 1 or z == nz - 1
+                output[c, z, y, x] = (ZERO if boundary else
+                    output[c, z, y, x] * weight + original[c, z, y, x] * one_minus_weight)
 
 
 @njit(cache=True, fastmath=False)
-def _convolve_field_axis32_serial(values, kernel, dimension, original, weight, mix, output):
+def _convolve_field_axis32_serial(values, kernel, dimension, original, weight, mix, skip_original, output):
+    correction = np.empty(values.shape[3], np.float32)
     for c in range(values.shape[0]):
         for z in range(values.shape[1]):
             for y in range(values.shape[2]):
-                _field_axis_row32(values, kernel, dimension, original, weight, mix, c, z, y, output)
+                _field_axis_row32(values, kernel, dimension, original, weight, mix, skip_original, c, z, y, output, correction)
     return output
 
 
 @njit(cache=True, fastmath=False, parallel=True)
-def _convolve_field_axis32_parallel(values, kernel, dimension, original, weight, mix, output):
-    nz, ny = values.shape[1:3]
-    for task in prange(values.shape[0] * nz * ny):
-        row = np.int64(task)
-        c, z, y = row // (nz * ny), (row // ny) % nz, row % ny
-        _field_axis_row32(values, kernel, dimension, original, weight, mix, c, z, y, output)
+def _convolve_field_axis32_parallel(values, kernel, dimension, original, weight, mix, skip_original, output):
+    nz, ny, nx = values.shape[1:]
+    for task in prange(values.shape[0] * nz):
+        slice_id = np.int64(task)
+        c, z = slice_id // nz, slice_id % nz
+        correction = np.empty(nx, np.float32)
+        for y in range(ny):
+            _field_axis_row32(values, kernel, dimension, original, weight, mix, skip_original, c, z, y, output, correction)
     return output
 
 
@@ -128,8 +141,9 @@ def convolve_field_axis32(values, kernel, dimension, original=None, weight=None,
         weight = np.float32(weight)
         if not np.isfinite(weight):
             raise ValueError('Boundary mixing needs a finite FP32 weight')
+        skip_original = bool(weight == ONE)
     else:
-        original, weight = values, ZERO
+        original, weight, skip_original = values, ZERO, False
     if output is None:
         output = np.empty(values.shape, np.float32)
     elif (output.shape != values.shape or output.dtype != np.float32
@@ -140,7 +154,7 @@ def convolve_field_axis32(values, kernel, dimension, original=None, weight=None,
     function = (_convolve_field_axis32_parallel
                 if values.size >= _PARALLEL_POINTS and get_num_threads() > 1
                 else _convolve_field_axis32_serial)
-    return function(values, kernel, dimension, original, weight, mix, output)
+    return function(values, kernel, dimension, original, weight, mix, skip_original, output)
 
 
 @njit(cache=True, fastmath=False, parallel=True)
@@ -166,21 +180,37 @@ def _warp32(data, field, index_linear, index_offset, field_to_index, nearest=Fal
     _, nz, ny, nx = field.shape
     output = np.zeros((nz, ny, nx), dtype=np.float32)
     iz, iy, ix = data.shape
+    l00, l01, l02 = index_linear[0, 0], index_linear[0, 1], index_linear[0, 2]
+    l10, l11, l12 = index_linear[1, 0], index_linear[1, 1], index_linear[1, 2]
+    l20, l21, l22 = index_linear[2, 0], index_linear[2, 1], index_linear[2, 2]
+    f00, f01, f02 = field_to_index[0, 0], field_to_index[0, 1], field_to_index[0, 2]
+    f10, f11, f12 = field_to_index[1, 0], field_to_index[1, 1], field_to_index[1, 2]
+    f20, f21, f22 = field_to_index[2, 0], field_to_index[2, 1], field_to_index[2, 2]
+    o0, o1, o2 = index_offset[0], index_offset[1], index_offset[2]
     for task in prange(nz):
         z = np.int64(task)
+        fz = np.float32(z)
+        bz0 = o0 + l02 * fz
+        bz1 = o1 + l12 * fz
+        bz2 = o2 + l22 * fz
         for y in range(ny):
+            fy = np.float32(y)
+            by0 = o0 + l01 * fy + l02 * fz
+            by1 = o1 + l11 * fy + l12 * fz
+            by2 = o2 + l21 * fy + l22 * fz
             for x in range(nx):
-                index = np.empty(3, np.float32)
-                for c in range(3):
-                    value = index_offset[c] + index_linear[c, 0] * np.float32(x) + index_linear[c, 1] * np.float32(y) + index_linear[c, 2] * np.float32(z)
-                    for j in range(3):
-                        value += field_to_index[c, j] * field[j, z, y, x]
-                    index[c] = value
-                if inside32(index[0], index[1], index[2], ix, iy, iz):
+                fx = np.float32(x)
+                v0 = ((o0 + l00 * fx + l01 * fy + l02 * fz)
+                      + f00 * field[0, z, y, x] + f01 * field[1, z, y, x] + f02 * field[2, z, y, x])
+                v1 = ((o1 + l10 * fx + l11 * fy + l12 * fz)
+                      + f10 * field[0, z, y, x] + f11 * field[1, z, y, x] + f12 * field[2, z, y, x])
+                v2 = ((o2 + l20 * fx + l21 * fy + l22 * fz)
+                      + f20 * field[0, z, y, x] + f21 * field[1, z, y, x] + f22 * field[2, z, y, x])
+                if inside32(v0, v1, v2, ix, iy, iz):
                     if nearest:
-                        output[z, y, x] = data[int(np.floor(index[2] + HALF)), int(np.floor(index[1] + HALF)), int(np.floor(index[0] + HALF))]
+                        output[z, y, x] = data[int(np.floor(v2 + HALF)), int(np.floor(v1 + HALF)), int(np.floor(v0 + HALF))]
                     else:
-                        output[z, y, x] = linear32(data, index[0], index[1], index[2])
+                        output[z, y, x] = linear32(data, v0, v1, v2)
     return output
 
 

@@ -8,7 +8,7 @@ assignment order; no fast-math option or approximate texture sampling is used.
 import numpy as np
 
 
-def pack_controls(mapping,derivatives=None):
+def pack_controls(mapping,derivatives=None,*,out=None):
     """Prepare owned host words before independent GPU trials are launched."""
     linear,offset,_=mapping
     integer=np.rint(linear);integer_offset=np.rint(offset)
@@ -16,6 +16,17 @@ def pack_controls(mapping,derivatives=None):
             np.any(np.abs(integer)>2**30) or np.any(np.abs(integer_offset)>2**30)):
         raise ValueError('CUDA sample geometry exceeds integer index range')
     integer=integer.astype(np.int32);integer_offset=integer_offset.astype(np.int32)
+    if out is not None:
+        out[:9]=integer.reshape(-1).view(np.uint32)
+        out[9:12]=integer_offset.view(np.uint32)
+        out[12:21]=np.asarray(linear-integer,np.float32).reshape(-1).view(np.uint32)
+        out[21:24]=np.asarray(offset-integer_offset,np.float32).reshape(-1).view(np.uint32)
+        if derivatives is not None:
+            lin_d,tr_d=derivatives
+            n_lin=lin_d.size
+            out[24:24+n_lin]=np.asarray(lin_d,np.float32).reshape(-1).view(np.uint32)
+            out[24+n_lin:]=np.asarray(tr_d,np.float32).reshape(-1).view(np.uint32)
+        return out
     pieces=[integer.reshape(-1).view(np.uint32),integer_offset.view(np.uint32),
             np.asarray(linear-integer,np.float32).reshape(-1).view(np.uint32),
             np.asarray(offset-integer_offset,np.float32).view(np.uint32)]

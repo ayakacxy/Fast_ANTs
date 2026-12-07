@@ -2,9 +2,10 @@
 
 import numpy as np
 
-from fast_ants.backends.cuda.runtime import cp, DTYPES, _kernel
+from fast_ants.backends.cuda.runtime import cp, DTYPES, _kernel, _kernel_custom
 from fast_ants.backends.cuda.types import CUDAImage
-from fast_ants.backends.cuda.metrics.mattes.histogram import fixed_bin_plan, histograms
+from fast_ants.backends.cuda.metrics.mattes.background import zero_support32
+from fast_ants.backends.cuda.metrics.mattes.histogram import fixed_bin_plan, histograms, stream_histograms
 from fast_ants.backends.cuda.metrics.mattes.finalize import finalize_device, finalize_registration, decode_control
 from fast_ants.backends.cuda.metrics.mattes import sampling
 from fast_ants.core.results import MetricEvaluation, NoValidSamplesError
@@ -33,12 +34,33 @@ class _MattesGraph:
         for self.lane in range(self.lanes):
             metric._enqueue_prepared(self.control[self.lane],fixed,count,_context=self)
         stream=cp.cuda.Stream(non_blocking=True)
+        streams=[stream]
+        events=[]
+        if self.lanes>1:
+            streams=[stream]+[cp.cuda.Stream(non_blocking=True) for _ in range(self.lanes-1)]
+            start_evt=cp.cuda.Event()
         with ctx.device,stream:
             stream.begin_capture()
             cp.cuda.runtime.memcpyAsync(self.control.data.ptr,self.host_control.ctypes.data,
                 self.host_control.nbytes,cp.cuda.runtime.memcpyHostToDevice,stream.ptr)
-            for _,kernel,arguments,count in self.calls:
-                kernel(((count+255)//256,),(256,),arguments,stream=stream)
+            if self.lanes>1:
+                start_evt.record(stream)
+            lane_calls=[[] for _ in range(self.lanes)]
+            for idx_call,(lane_id,_,kernel,arguments,launch_grid,launch_block) in enumerate(self.calls):
+                lane_calls[lane_id].append((kernel,arguments,launch_grid,launch_block))
+            for lane_id in range(self.lanes):
+                target_stream=streams[lane_id]
+                if lane_id>0:
+                    target_stream.wait_event(start_evt)
+                with target_stream:
+                    for kernel,arguments,launch_grid,launch_block in lane_calls[lane_id]:
+                        kernel(launch_grid,launch_block,arguments)
+                if lane_id>0:
+                    done_evt=cp.cuda.Event()
+                    done_evt.record(target_stream)
+                    events.append(done_evt)
+            for done_evt in events:
+                stream.wait_event(done_evt)
             cp.cuda.runtime.memcpyAsync(self.host_packet.ctypes.data,self.packet.data.ptr,
                 self.host_packet.nbytes,cp.cuda.runtime.memcpyDeviceToHost,stream.ptr)
             self.graph=stream.end_capture()
@@ -49,18 +71,24 @@ class _MattesGraph:
     def __getattr__(self,name):
         return getattr(self.ctx,name)
 
-    def call(self,name,source,inputs,shapes,count,dtypes=None):
-        result=self.ctx.call(name,source,inputs,shapes,count,dtypes)
+    def call(self,name,source,inputs,shapes,count,dtypes=None,*,grid=None,block=None):
+        result=self.ctx.call(name,source,inputs,shapes,count,dtypes,grid=grid,block=block)
         outputs=[result] if len(shapes)==1 else list(result)
         if name.startswith('mattes_registration_finalize'):
             target=self.packet[self.lane]
             with self.ctx.device,self.ctx.stream:cp.copyto(target,result)
             result=target;outputs=[target]
         declarations=tuple((key,DTYPES[value.dtype]) for key,value in inputs.items())
-        kernel=_kernel(name,declarations,source,tuple(DTYPES[value.dtype] for value in outputs))
+        output_types=tuple(DTYPES[value.dtype] for value in outputs)
+        if grid is None:
+            launch_grid=((count+255)//256,);launch_block=(256,)
+            kernel=_kernel(name,declarations,source,output_types)
+        else:
+            launch_grid=tuple(int(x) for x in grid);launch_block=tuple(int(x) for x in block)
+            kernel=_kernel_custom(name,declarations,source,output_types)
         kernel.compile()
         arguments=tuple(inputs.values())+tuple(outputs)+(np.uint32(count),)
-        self.calls.append((name,kernel,arguments,count))
+        self.calls.append((self.lane,name,kernel,arguments,launch_grid,launch_block))
         return result
 
     def replay(self,words):
@@ -71,7 +99,7 @@ class _MattesGraph:
             ctx.stream.synchronize()
         ctx._record('host_to_device','mattes_graph_controls',self.host_control)
         ctx._record('device_to_host','control_mattes_graph',self.host_packet)
-        for name,_,_,_ in self.calls:ctx.kernels[name]+=1
+        for _,name,_,_,_,_ in self.calls:ctx.kernels[name]+=1
         return self.host_packet
 
 
@@ -211,6 +239,13 @@ class CUDAMattesMetric:
             raise ValueError('Mattes MI needs an integer bin count of at least five')
         self.ops,self.ctx=ops,ops.context;self.fixed,self.moving=fixed,moving;self.bins=int(bins)
         self.grid=fixed.grid if virtual_grid is None else virtual_grid
+        self._base_grid=self.grid
+        self._moving_inverse=np.ascontiguousarray(self.moving.grid.lps_to_index[:3,:3])
+        self._moving_origin=np.ascontiguousarray(self.moving.grid.origin)
+        self._grid_index_to_lps=np.ascontiguousarray(self.grid.index_to_lps[:3,:3])
+        self._center_vox=np.floor((np.asarray(self.grid.shape_xyz)-1)*.5)
+        self._center_phys=np.ascontiguousarray(self.grid.index_to_physical(self._center_vox))
+        self._control_scratch={}
         self.moving_mask=(ops.image(moving_mask) if moving_mask is not None and not isinstance(moving_mask,CUDAImage)
                           else moving_mask)
         if fixed_mask is not None and not isinstance(fixed_mask,CUDAImage):fixed_mask=ops.image(fixed_mask)
@@ -246,12 +281,37 @@ class CUDAMattesMetric:
         self._aggregate_histogram=True
         self._private_values=True
         self._graph_replay=True;self._graph_constants=None;self._graph_plans={}
+        self._dense_grid=(points_lps is None and fixed_mask is None and
+                          int(self.indices.shape[0])==int(np.prod(self.grid.shape_zyx)))
+        self._moving_zero_support=None
+        if self._optimized and self.moving_mask is None:
+            shift=self._moving_inverse@np.diag(self.moving.grid.spacing_xyz*.5)
+            if np.isfinite(shift).all() and np.all(np.abs(shift)<=1.0):
+                with self.ctx.device,self.ctx.stream:
+                    zero_count=int(self.ctx.control(
+                        cp.count_nonzero(self.moving.data==0.0).astype(cp.uint32).reshape(1),
+                        'mattes_zero_count',1)[0])
+                if zero_count>=0.20*self.moving.data.size:
+                    zs=zero_support32(self.ctx,self.moving.data)
+                    with self.ctx.device,self.ctx.stream:
+                        zs_count=int(self.ctx.control(
+                            cp.count_nonzero(zs).astype(cp.uint32).reshape(1),
+                            'mattes_zero_support_count',1)[0])
+                    if zs_count>=0.10*self.moving.data.size:
+                        self._moving_zero_support=zs
 
     def mapping_parameters(self,image,transform):
-        inverse=image.grid.lps_to_index[:3,:3]
-        linear=inverse@transform.matrix[:3,:3]@self.grid.index_to_lps[:3,:3]
-        center=np.floor((np.asarray(self.grid.shape_xyz)-1)*.5)
-        offset=inverse@(transform.map_points(self.grid.index_to_physical(center))-image.grid.origin)
+        if image is self.moving and self.grid is self._base_grid:
+            inverse,origin,center,center_phys,grid_lps=(
+                self._moving_inverse,self._moving_origin,self._center_vox,
+                self._center_phys,self._grid_index_to_lps)
+        else:
+            inverse=image.grid.lps_to_index[:3,:3];origin=image.grid.origin
+            grid_lps=self.grid.index_to_lps[:3,:3]
+            center=np.floor((np.asarray(self.grid.shape_xyz)-1)*.5)
+            center_phys=self.grid.index_to_physical(center)
+        linear=inverse@transform.matrix[:3,:3]@grid_lps
+        offset=inverse@(transform.map_points(center_phys)-origin)
         return linear,offset,center
 
     def mapping(self,image,transform):
@@ -297,8 +357,14 @@ class CUDAMattesMetric:
         transform=model.transform(parameters)
         fixed=sampling.constants(self,model)
         jacobian=model.derivatives(parameters) if derivative else None
-        words=sampling.pack_controls(self.mapping_parameters(self.moving,transform),jacobian)
-        return words,fixed,jacobian[0].shape[0] if derivative else 0
+        p_count=jacobian[0].shape[0] if derivative else 0
+        buf=self._control_scratch.get(p_count)
+        if buf is None:
+            size=24+12*p_count
+            buf=np.empty(size,np.uint32)
+            self._control_scratch[p_count]=buf
+        words=sampling.pack_controls(self.mapping_parameters(self.moving,transform),jacobian,out=buf)
+        return words,fixed,p_count
 
     def _graph_controls(self,words,fixed,count):
         if self._graph_constants is not fixed:
@@ -312,11 +378,15 @@ class CUDAMattesMetric:
 
     def _enqueue_prepared(self,control,fixed,count,*,_context=None):
         ctx=self.ctx if _context is None else _context
-        moving,valid,bi,bf,grad=sampling.sample(ctx,self.moving.data,self.indices,control,
-                                             fixed,self.bins,count>0)
-        histogram,counts=histograms(ctx,self.grouped_plan,moving,valid,None,bi,bf,self.moving_range,
-            geometry=(self.indices,grad,control,fixed),parameters=count,range_device=fixed[30:32],
-            aggregate=self._aggregate_histogram,private=self._private_values and self.bins<=32)
+        histogram,counts=stream_histograms(
+            ctx,self.grouped_plan,self.moving.data,control,fixed,
+            bins=self.bins,parameters=count,moving_shape=self.moving.data.shape,
+            fixed_shape=self.grid.shape_zyx,
+            points=None if self._dense_grid else self.indices,
+            zero_support=self._moving_zero_support,
+            aggregate=self._aggregate_histogram,
+            private=self._private_values and self.bins<=32,
+        )
         if self._device_control_mode and self.bins<=32 and count<=12:
             return finalize_registration(ctx,histogram,counts,self.moving_bin_parameters[:1],
                                          preload=self._preload_finalizer)

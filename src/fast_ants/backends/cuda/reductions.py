@@ -33,34 +33,56 @@ def maximum_vector(ctx, field, spacing):
     n = field.size // 3
     blocks = (n + TILE - 1) // TILE
     scores, indices = ctx.call('maximum_vector_tiles', '''
-      unsigned int t=threadIdx.x,N=meta[0];
-      __shared__ float scores[256];__shared__ unsigned int indices[256];
+      unsigned int t=threadIdx.x, lane=t&31u, warp=t>>5, N=meta[0];
+      __shared__ float warp_scores[8];__shared__ unsigned int warp_indices[8];
       float squared=0;
       if(i<N)for(int c=0;c<3;c++){float v=field[c*N+i]/spacing[c];squared+=v*v;}
-      scores[t]=squared>0?squared:0.0f;indices[t]=i<N?i:0xffffffffu;
-      __syncthreads();
-      for(unsigned int stride=128;stride>0;stride/=2){
-        if(t<stride){float other=scores[t+stride];unsigned int index=indices[t+stride];
-          if(other>scores[t]||(other==scores[t]&&index<indices[t])){scores[t]=other;indices[t]=index;}}
-        __syncthreads();
+      float best=squared>0?squared:0.0f;
+      unsigned int best_idx=i<N?i:0xffffffffu;
+      for(int shift=16;shift>0;shift>>=1){
+        float other=__shfl_down_sync(0xffffffffu,best,shift);
+        unsigned int oidx=__shfl_down_sync(0xffffffffu,best_idx,shift);
+        if(other>best||(other==best&&oidx<best_idx)){best=other;best_idx=oidx;}
       }
-      if(t==0){out0[i/256]=scores[0];out1[i/256]=indices[0];}''',
+      if(lane==0u){warp_scores[warp]=best;warp_indices[warp]=best_idx;}
+      __syncthreads();
+      if(t<32u){
+        float bs=t<8u?warp_scores[t]:0.0f;
+        unsigned int bi=t<8u?warp_indices[t]:0xffffffffu;
+        for(int shift=4;shift>0;shift>>=1){
+          float other=__shfl_down_sync(0xffffffffu,bs,shift);
+          unsigned int oidx=__shfl_down_sync(0xffffffffu,bi,shift);
+          if(other>bs||(other==bs&&oidx<bi)){bs=other;bi=oidx;}
+        }
+        if(t==0u){out0[blockIdx.x]=bs;out1[blockIdx.x]=bi;}
+      }''',
       {'field': field, 'spacing': ctx.geometry(spacing), 'meta': ctx.meta(n)},
       [(blocks,), (blocks,)], blocks*TILE, [cp.float32, cp.uint32])
-    return ctx.call('maximum_vector_merge', '''unsigned int t=threadIdx.x;
+    return ctx.call('maximum_vector_merge', '''unsigned int t=threadIdx.x, lane=t&31u, warp=t>>5;
       float maximum=0;unsigned int selected=0;
-      __shared__ float maxima[256];__shared__ unsigned int selected_indices[256];
+      __shared__ float warp_maxima[8];__shared__ unsigned int warp_selected[8];
       for(unsigned int b=t;b<meta[1];b+=256){
         if(scores[b]>maximum||(scores[b]==maximum&&indices[b]<selected)){
           maximum=scores[b];selected=indices[b];}}
-      maxima[t]=maximum;selected_indices[t]=selected;__syncthreads();
-      for(unsigned int stride=128;stride>0;stride/=2){
-        if(t<stride){float other=maxima[t+stride];unsigned int index=selected_indices[t+stride];
-          if(other>maxima[t]||(other==maxima[t]&&index<selected_indices[t])){
-            maxima[t]=other;selected_indices[t]=index;}}
-        __syncthreads();
+      for(int shift=16;shift>0;shift>>=1){
+        float other=__shfl_down_sync(0xffffffffu,maximum,shift);
+        unsigned int oidx=__shfl_down_sync(0xffffffffu,selected,shift);
+        if(other>maximum||(other==maximum&&oidx<selected)){maximum=other;selected=oidx;}
       }
-      if(t<3)out0[t]=field[t*meta[0]+selected_indices[0]];''',
+      if(lane==0u){warp_maxima[warp]=maximum;warp_selected[warp]=selected;}
+      __syncthreads();
+      if(t<32u){
+        float fm=t<8u?warp_maxima[t]:0.0f;
+        unsigned int fs=t<8u?warp_selected[t]:0xffffffffu;
+        for(int shift=4;shift>0;shift>>=1){
+          float other=__shfl_down_sync(0xffffffffu,fm,shift);
+          unsigned int oidx=__shfl_down_sync(0xffffffffu,fs,shift);
+          if(other>fm||(other==fm&&oidx<fs)){fm=other;fs=oidx;}
+        }
+        if(t==0u)warp_selected[0]=fs;
+      }
+      __syncthreads();
+      if(t<3u)out0[t]=field[t*meta[0]+warp_selected[0]];''',
       {'field': field, 'scores': scores, 'indices': indices, 'meta': ctx.meta(n, blocks)}, [(3,)], TILE)
 
 
@@ -178,3 +200,91 @@ def serial_cc_score(ctx,score,valid):
       for(unsigned int j=0;j<meta[0];j++)if(valid[j]){total=compensated(total,score[j]);count++;}
       out0[0]=count?total.x/float(count):0.0f;out1[0]=count;''',
       {'score':score,'valid':valid,'meta':ctx.meta(score.size)},[(1,),(1,)],1,[cp.float32,cp.uint32])
+
+
+def nonorm_pair_merge(ctx, pending_blocks):
+    """Merge 1 or 2 sides of per-block norm sums and maxima into (sides, 2) controls."""
+    if len(pending_blocks) == 1:
+        b_sum, b_max, nvox = pending_blocks[0]
+        nb = b_sum.size
+        return ctx.call('nonorm_single_merge', '''
+          unsigned int t=threadIdx.x, lane=t&31u, warp=t>>5;
+          float2 total=make_float2(0.0f,0.0f); float mx=0.0f;
+          for(unsigned int b=t;b<meta[0];b+=256u){
+            float s=sums[b], m=maxes[b];
+            total=(isfinite(s)&&isfinite(total.x))?compensated(total,s):make_float2(total.x+s,0.0f);
+            mx=(!isfinite(m)||!isfinite(mx))?(mx+m):fmaxf(mx,m);
+          }
+          float s=total.x;
+          for(int shift=16;shift>0;shift>>=1){
+            float os=__shfl_down_sync(0xffffffffu,s,shift);
+            float om=__shfl_down_sync(0xffffffffu,mx,shift);
+            s+=os;
+            mx=(!isfinite(om)||!isfinite(mx))?(mx+om):fmaxf(mx,om);
+          }
+          __shared__ float ws[8], wm[8];
+          if(lane==0u){ws[warp]=s;wm[warp]=mx;}
+          __syncthreads();
+          if(t<32u){
+            float fs=t<8u?ws[t]:0.0f, fm=t<8u?wm[t]:0.0f;
+            for(int shift=4;shift>0;shift>>=1){
+              float os=__shfl_down_sync(0xffffffffu,fs,shift);
+              float om=__shfl_down_sync(0xffffffffu,fm,shift);
+              fs+=os;
+              fm=(!isfinite(om)||!isfinite(fm))?(fm+om):fmaxf(fm,om);
+            }
+            if(t==0u){out0[0]=fs/float(meta[1]);out0[1]=fm;}
+          }''',
+          {'sums': b_sum, 'maxes': b_max, 'meta': ctx.meta(nb, nvox)},
+          [(1, 2)], 256, [cp.float32], grid=(1,), block=(256,))
+    (s0, m0, n0), (s1, m1, n1) = pending_blocks
+    return ctx.call('nonorm_pair_merge', '''
+      unsigned int side=blockIdx.x, t=threadIdx.x, lane=t&31u, warp=t>>5;
+      const float* sums=side==0u?s0:s1;
+      const float* maxes=side==0u?m0:m1;
+      unsigned int nb=side==0u?meta[0]:meta[2];
+      unsigned int nvox=side==0u?meta[1]:meta[3];
+      float2 total=make_float2(0.0f,0.0f); float mx=0.0f;
+      for(unsigned int b=t;b<nb;b+=256u){
+        float s=sums[b], m=maxes[b];
+        total=(isfinite(s)&&isfinite(total.x))?compensated(total,s):make_float2(total.x+s,0.0f);
+        mx=(!isfinite(m)||!isfinite(mx))?(mx+m):fmaxf(mx,m);
+      }
+      float s=total.x;
+      for(int shift=16;shift>0;shift>>=1){
+        float os=__shfl_down_sync(0xffffffffu,s,shift);
+        float om=__shfl_down_sync(0xffffffffu,mx,shift);
+        s+=os;
+        mx=(!isfinite(om)||!isfinite(mx))?(mx+om):fmaxf(mx,om);
+      }
+      __shared__ float ws[8], wm[8];
+      if(lane==0u){ws[warp]=s;wm[warp]=mx;}
+      __syncthreads();
+      if(t<32u){
+        float fs=t<8u?ws[t]:0.0f, fm=t<8u?wm[t]:0.0f;
+        for(int shift=4;shift>0;shift>>=1){
+          float os=__shfl_down_sync(0xffffffffu,fs,shift);
+          float om=__shfl_down_sync(0xffffffffu,fm,shift);
+          fs+=os;
+          fm=(!isfinite(om)||!isfinite(fm))?(fm+om):fmaxf(fm,om);
+        }
+        if(t==0u){out0[2u*side]=fs/float(nvox);out0[2u*side+1u]=fm;}
+      }''',
+      {'s0': s0, 'm0': m0, 's1': s1, 'm1': m1, 'meta': ctx.meta(s0.size, n0, s1.size, n1)},
+      [(2, 2)], 512, [cp.float32], grid=(2,), block=(256,))
+
+
+def residual_serial_norms(ctx, residual, spacing):
+    """Exact serial compensated norm guard computed from a residual field without norms scratch."""
+    nvox = residual.size // 3
+    return ctx.call('residual_serial_norms_guard', '''
+      unsigned int N=meta[0];
+      float2 total=make_float2(0.0f,0.0f); float maximum=0.0f;
+      for(unsigned int j=0;j<N;j++){
+        float v0=residual[j]/spacing[0], v1=residual[N+j]/spacing[1], v2=residual[2u*N+j]/spacing[2];
+        float v=sqrtf(v0*v0+v1*v1+v2*v2);
+        total=(isfinite(v)&&isfinite(total.x))?compensated(total,v):make_float2(total.x+v,0.0f);
+        maximum=(!isfinite(v)||!isfinite(maximum))?(maximum+v):fmaxf(maximum,v);
+      }
+      out0[0]=total.x/float(N); out0[1]=maximum;''',
+      {'residual': residual, 'spacing': ctx.geometry(spacing), 'meta': ctx.meta(nvox)}, [(2,)], 1)

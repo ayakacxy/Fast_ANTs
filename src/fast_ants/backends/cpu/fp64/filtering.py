@@ -16,6 +16,8 @@ import numpy as np
 
 from fast_ants.backends.cpu.fp64.filter_kernels import convolve_lines
 from fast_ants.backends.cpu.fp64.filter_kernels import convolve_field_axis
+from fast_ants.backends.cpu.fp64.filter_kernels import convolve_field_into
+from fast_ants.backends.cpu.fp64.filter_kernels import convolve_field_z_mix_into
 from fast_ants.backends.cpu.fp64.filter_kernels import mix_field_and_zero_boundary
 from fast_ants.backends.cpu.fp64.filter_kernels import recursive_lines
 from fast_ants.core.types import Image
@@ -68,22 +70,23 @@ def smooth_image(image, sigma, units="vox", itk_float_intermediates=True):
 def smooth_field(field, variance, *, _buffers=None):
     if not np.isfinite(variance) or variance < 0:
         raise ValueError("Field smoothing variance must be nonnegative and finite")
-    values = np.asarray(field.data, dtype=np.float64)
+    original = np.asarray(field.data, dtype=np.float64)
     if variance == 0:
-        return DisplacementField(values.copy(), field.grid)
-    # The first axis pass allocates its own output; no input copy is needed.
-    for dimension in range(3):
+        return DisplacementField(original.copy(), field.grid)
+    from numba import get_num_threads
+    weight = 1.0 - variance / 0.5 if variance < 0.5 else 1.0
+    use_parallel = original.size >= 16384 and get_num_threads() > 1
+    values = original
+    for dimension in range(2):
         kernel = discrete_gaussian_kernel(variance, field.grid.shape_xyz[dimension])
         if _buffers is None:
             values = convolve_field_axis(values, kernel, dimension)
         else:
-            from fast_ants.backends.cpu.fp64.filter_kernels import convolve_field_into
-            from numba import get_num_threads
-            values = convolve_field_into(values,kernel,dimension,_buffers[dimension%2],values.size>=16384 and get_num_threads()>1)
-    weight = 1-variance/.5 if variance < .5 else 1.0
+            values = convolve_field_into(values, kernel, dimension, _buffers[dimension % 2], use_parallel)
+    z_kernel = discrete_gaussian_kernel(variance, field.grid.shape_xyz[2])
     if _buffers is None:
-        values = mix_field_and_zero_boundary(values, np.asarray(field.data, dtype=np.float64), weight)
+        out = np.empty_like(values)
+        values = convolve_field_z_mix_into(values, z_kernel, original, weight, out, use_parallel)
     else:
-        from fast_ants.backends.cpu.fp64.filter_kernels import mix_field_inplace
-        values = mix_field_inplace(values,np.asarray(field.data,dtype=np.float64),weight,values.size>=16384 and get_num_threads()>1)
+        values = convolve_field_z_mix_into(values, z_kernel, original, weight, _buffers[2 % 2], use_parallel)
     return DisplacementField(values, field.grid)

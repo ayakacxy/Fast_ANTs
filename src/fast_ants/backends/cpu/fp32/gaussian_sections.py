@@ -13,7 +13,7 @@ The ordinary-FP32 image smoothing wrappers use these sections by default.
 import math
 from functools import lru_cache
 import numpy as np
-from numba import njit, prange
+from numba import get_num_threads, njit, prange
 from fast_ants.core.arithmetic32 import fma32
 from fast_ants.pipeline.gaussian import recursive_gaussian_coefficients
 
@@ -55,40 +55,72 @@ def coefficients32(sigma):
     return table
 
 
+@njit(cache=True,fastmath=False,inline='always')
+def _section_one_line32(lines,coefficients,forward,output,line,length):
+    c00,c01,c02,c03=coefficients[0,0],coefficients[0,1],coefficients[0,2],coefficients[0,3]
+    c10,c11,c12,c13=coefficients[1,0],coefficients[1,1],coefficients[1,2],coefficients[1,3]
+    previous=previous2=old_delta=np.float32(0)
+    old=lines[line,0]
+    for i in range(length):
+        current=lines[line,i];delta=current-old
+        value=c02*delta
+        value=fma32(c03,old_delta,value)
+        value=fma32(-c00,previous,value)
+        value=fma32(-c01,previous2,value)
+        forward[0,i]=value
+        previous2,previous=previous,value
+        old_delta,old=delta,current
+    previous=previous2=old_delta=np.float32(0)
+    old=lines[line,0]
+    for i in range(length):
+        current=lines[line,i];delta=current-old
+        value=c12*delta
+        value=fma32(c13,old_delta,value)
+        value=fma32(-c10,previous,value)
+        value=fma32(-c11,previous2,value)
+        forward[1,i]=value
+        previous2,previous=previous,value
+        old_delta,old=delta,current
+    reverse1=reverse2=reverse12=reverse22=old_delta=np.float32(0)
+    old=lines[line,length-1]
+    for i in range(length-1,-1,-1):
+        current=lines[line,i];delta=current-old
+        value1=c02*delta
+        value1=fma32(c03,old_delta,value1)
+        value1=fma32(-c00,reverse1,value1)
+        value1=fma32(-c01,reverse12,value1)
+        value2=c12*delta
+        value2=fma32(c13,old_delta,value2)
+        value2=fma32(-c10,reverse2,value2)
+        value2=fma32(-c11,reverse22,value2)
+        reverse12,reverse1=reverse1,value1;reverse22,reverse2=reverse2,value2
+        old_delta,old=delta,current
+        correction=np.float32(forward[0,i]+value1)+np.float32(forward[1,i]+value2)
+        output[line,i]=current+correction
+
+
 @njit(cache=True,fastmath=False,parallel=True)
-def _section_lines32(lines,coefficients):
-    output=np.empty(lines.shape,np.float32);length=lines.shape[1]
-    for line in prange(lines.shape[0]):
-        forward=np.empty((2,length),np.float32)
-        for section in range(2):
-            previous=previous2=old_delta=np.float32(0)
-            old=lines[line,0]
-            d1,d2,a,b=coefficients[section]
-            for i in range(length):
-                current=lines[line,i];delta=current-old
-                value=a*delta
-                value=fma32(b,old_delta,value)
-                value=fma32(-d1,previous,value)
-                value=fma32(-d2,previous2,value)
-                forward[section,i]=value
-                previous2,previous=previous,value
-                old_delta,old=delta,current
-        reverse1=reverse2=reverse12=reverse22=old_delta=np.float32(0)
-        old=lines[line,length-1]
-        for i in range(length-1,-1,-1):
-            current=lines[line,i];delta=current-old
-            value1=coefficients[0,2]*delta
-            value1=fma32(coefficients[0,3],old_delta,value1)
-            value1=fma32(-coefficients[0,0],reverse1,value1)
-            value1=fma32(-coefficients[0,1],reverse12,value1)
-            value2=coefficients[1,2]*delta
-            value2=fma32(coefficients[1,3],old_delta,value2)
-            value2=fma32(-coefficients[1,0],reverse2,value2)
-            value2=fma32(-coefficients[1,1],reverse22,value2)
-            reverse12,reverse1=reverse1,value1;reverse22,reverse2=reverse2,value2
-            old_delta,old=delta,current
-            correction=np.float32(forward[0,i]+value1)+np.float32(forward[1,i]+value2)
-            output[line,i]=current+correction
+def _section_lines32_parallel(lines,coefficients,workers):
+    n_lines,length=lines.shape
+    output=np.empty(lines.shape,np.float32)
+    scratch=np.empty((workers,2,length),np.float32)
+    block=(n_lines+workers-1)//workers
+    for w in prange(workers):
+        start=w*block
+        end=min(start+block,n_lines)
+        forward=scratch[w]
+        for line in range(start,end):
+            _section_one_line32(lines,coefficients,forward,output,line,length)
+    return output
+
+
+@njit(cache=True,fastmath=False)
+def _section_lines32_serial(lines,coefficients):
+    n_lines,length=lines.shape
+    output=np.empty(lines.shape,np.float32)
+    forward=np.empty((2,length),np.float32)
+    for line in range(n_lines):
+        _section_one_line32(lines,coefficients,forward,output,line,length)
     return output
 
 
@@ -99,7 +131,12 @@ def section_lines32(lines,coefficients):
     if not isinstance(coefficients,np.ndarray) or coefficients.dtype!=np.float32 or coefficients.shape!=(2,4):
         raise ValueError('Section filter requires a (2,4) float32 coefficient table')
     if not lines.size:return lines.copy()
-    return _section_lines32(np.ascontiguousarray(lines),coefficients)
+    c_lines=np.ascontiguousarray(lines)
+    threads=get_num_threads()
+    if lines.size>=16384 and lines.shape[0]>=4 and threads>1:
+        workers=min(lines.shape[0],max(threads*2,32),256)
+        return _section_lines32_parallel(c_lines,coefficients,workers)
+    return _section_lines32_serial(c_lines,coefficients)
 
 
 def smooth_sections32(image,sigma,units='vox'):

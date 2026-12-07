@@ -15,123 +15,127 @@ from fast_ants.backends.cpu.fp64.sampling_kernels import linear_value
 
 
 @njit(cache=True, fastmath=False, inline="always")
-def _indices(point, inverse_linear, origin, index):
-    for i in range(3):
-        value = 0.0
-        for j in range(3):
-            value += inverse_linear[i, j] * (point[j] - origin[j])
-        index[i] = value
+def _indices_scalar(px, py, pz, inverse_linear, origin):
+    ox, oy, oz = origin[0], origin[1], origin[2]
+    qx, qy, qz = px - ox, py - oy, pz - oz
+    i0 = inverse_linear[0, 0] * qx + inverse_linear[0, 1] * qy + inverse_linear[0, 2] * qz
+    i1 = inverse_linear[1, 0] * qx + inverse_linear[1, 1] * qy + inverse_linear[1, 2] * qz
+    i2 = inverse_linear[2, 0] * qx + inverse_linear[2, 1] * qy + inverse_linear[2, 2] * qz
+    return i0, i1, i2
 
 
 @njit(cache=True, fastmath=False, inline="always")
-def _affine(point, linear, center, translation, temporary):
-    for i in range(3):
-        value = center[i] + translation[i]
-        for j in range(3):
-            value += linear[i, j] * (point[j] - center[j])
-        temporary[i] = value
-    for i in range(3):
-        point[i] = temporary[i]
+def _affine_scalar(px, py, pz, linear, center, translation):
+    cx, cy, cz = center[0], center[1], center[2]
+    rx, ry, rz = px - cx, py - cy, pz - cz
+    ox = (cx + translation[0]) + linear[0, 0] * rx + linear[0, 1] * ry + linear[0, 2] * rz
+    oy = (cy + translation[1]) + linear[1, 0] * rx + linear[1, 1] * ry + linear[1, 2] * rz
+    oz = (cz + translation[2]) + linear[2, 0] * rx + linear[2, 1] * ry + linear[2, 2] * rz
+    return ox, oy, oz
 
 
 @njit(cache=True, fastmath=False, inline="always")
-def _field(point, field, inverse_linear, origin, index):
-    _indices(point, inverse_linear, origin, index)
+def _field_scalar(px, py, pz, field, inverse_linear, origin):
+    ix, iy, iz = _indices_scalar(px, py, pz, inverse_linear, origin)
     _, nz, ny, nx = field.shape
-    valid = inside(index[0], index[1], index[2], nx, ny, nz)
-    if valid:
-        # Reuse the same clamped coordinates and fractions for all components;
-        # each component retains linear_value's exact interpolation expression.
-        x = min(max(index[0], 0.0), nx - 1)
-        y = min(max(index[1], 0.0), ny - 1)
-        z = min(max(index[2], 0.0), nz - 1)
-        x0, y0, z0 = int(math.floor(x)), int(math.floor(y)), int(math.floor(z))
-        x1, y1, z1 = min(x0 + 1, nx - 1), min(y0 + 1, ny - 1), min(z0 + 1, nz - 1)
+    if inside(ix, iy, iz, nx, ny, nz):
+        if 0.0 <= ix < nx - 1 and 0.0 <= iy < ny - 1 and 0.0 <= iz < nz - 1:
+            x, y, z = ix, iy, iz
+            x0, y0, z0 = int(ix), int(iy), int(iz)
+            x1, y1, z1 = x0 + 1, y0 + 1, z0 + 1
+        else:
+            x = min(max(ix, 0.0), nx - 1)
+            y = min(max(iy, 0.0), ny - 1)
+            z = min(max(iz, 0.0), nz - 1)
+            x0, y0, z0 = int(math.floor(x)), int(math.floor(y)), int(math.floor(z))
+            x1, y1, z1 = min(x0 + 1, nx - 1), min(y0 + 1, ny - 1), min(z0 + 1, nz - 1)
         dx, dy, dz = x - x0, y - y0, z - z0
-        for c in range(3):
-            a = field[c, z0, y0, x0] + (field[c, z0, y0, x1] - field[c, z0, y0, x0]) * dx
-            b = field[c, z0, y1, x0] + (field[c, z0, y1, x1] - field[c, z0, y1, x0]) * dx
-            lo = field[c, z1, y0, x0] + (field[c, z1, y0, x1] - field[c, z1, y0, x0]) * dx
-            hi = field[c, z1, y1, x0] + (field[c, z1, y1, x1] - field[c, z1, y1, x0]) * dx
-            lower, upper = a + (b - a) * dy, lo + (hi - lo) * dy
-            point[c] = point[c] + (lower + (upper - lower) * dz)
-    else:
-        for c in range(3):
-            # Retain the addition outside support: +0 is part of map_points.
-            point[c] = point[c] + 0.0
+        a0 = field[0, z0, y0, x0] + (field[0, z0, y0, x1] - field[0, z0, y0, x0]) * dx
+        b0 = field[0, z0, y1, x0] + (field[0, z0, y1, x1] - field[0, z0, y1, x0]) * dx
+        c0 = field[0, z1, y0, x0] + (field[0, z1, y0, x1] - field[0, z1, y0, x0]) * dx
+        d0 = field[0, z1, y1, x0] + (field[0, z1, y1, x1] - field[0, z1, y1, x0]) * dx
+        lo0, hi0 = a0 + (b0 - a0) * dy, c0 + (d0 - c0) * dy
+        px = px + (lo0 + (hi0 - lo0) * dz)
+        a1 = field[1, z0, y0, x0] + (field[1, z0, y0, x1] - field[1, z0, y0, x0]) * dx
+        b1 = field[1, z0, y1, x0] + (field[1, z0, y1, x1] - field[1, z0, y1, x0]) * dx
+        c1 = field[1, z1, y0, x0] + (field[1, z1, y0, x1] - field[1, z1, y0, x0]) * dx
+        d1 = field[1, z1, y1, x0] + (field[1, z1, y1, x1] - field[1, z1, y1, x0]) * dx
+        lo1, hi1 = a1 + (b1 - a1) * dy, c1 + (d1 - c1) * dy
+        py = py + (lo1 + (hi1 - lo1) * dz)
+        a2 = field[2, z0, y0, x0] + (field[2, z0, y0, x1] - field[2, z0, y0, x0]) * dx
+        b2 = field[2, z0, y1, x0] + (field[2, z0, y1, x1] - field[2, z0, y1, x0]) * dx
+        c2 = field[2, z1, y0, x0] + (field[2, z1, y0, x1] - field[2, z1, y0, x0]) * dx
+        d2 = field[2, z1, y1, x0] + (field[2, z1, y1, x1] - field[2, z1, y1, x0]) * dx
+        lo2, hi2 = a2 + (b2 - a2) * dy, c2 + (d2 - c2) * dy
+        pz = pz + (lo2 + (hi2 - lo2) * dz)
+        return px, py, pz
+    return px + 0.0, py + 0.0, pz + 0.0
 
 
 @njit(cache=True, fastmath=False, inline="always")
-def _finite_point(point):
-    return np.isfinite(point[0]) and np.isfinite(point[1]) and np.isfinite(point[2])
+def _finite_xyz(x, y, z):
+    return np.isfinite(x) and np.isfinite(y) and np.isfinite(z)
 
 
 @njit(cache=True, fastmath=False, inline="always")
-def _map(point, field, field_inverse, field_origin, linear, center,
-         translation, mode, index, temporary):
-    # Modes follow the actual application order; affine matrices are never
-    # precomposed with geometry or displacement interpolation.
-    if not _finite_point(point):
-        return False
+def _map_scalar(px, py, pz, field, field_inverse, field_origin, linear, center,
+                translation, mode):
+    if not _finite_xyz(px, py, pz):
+        return px, py, pz, False
     if mode == 1 or mode == 4:
-        _affine(point, linear, center, translation, temporary)
-        if not _finite_point(point):
-            return False
+        px, py, pz = _affine_scalar(px, py, pz, linear, center, translation)
+        if not _finite_xyz(px, py, pz):
+            return px, py, pz, False
     if mode >= 2:
-        _field(point, field, field_inverse, field_origin, index)
-        if not _finite_point(point):
-            return False
+        px, py, pz = _field_scalar(px, py, pz, field, field_inverse, field_origin)
+        if not _finite_xyz(px, py, pz):
+            return px, py, pz, False
     if mode == 3:
-        _affine(point, linear, center, translation, temporary)
-    return _finite_point(point)
-
-
-@njit(cache=True, fastmath=False, inline="always")
-def _grid_point(matrix, x, y, z, point):
-    for i in range(3):
-        point[i] = (matrix[i, 3] + matrix[i, 0] * x +
-                    matrix[i, 1] * y + matrix[i, 2] * z)
+        px, py, pz = _affine_scalar(px, py, pz, linear, center, translation)
+    return px, py, pz, _finite_xyz(px, py, pz)
 
 
 @njit(cache=True, fastmath=False)
 def _pull_row(data, output, matrix, inverse, origin, field, field_inverse,
               field_origin, linear, center, translation, mode, default,
               nearest, z, y, direct_field=False):
-    point = np.empty(3, np.float64)
-    index = np.empty(3, np.float64)
-    temporary = np.empty(3, np.float64)
     nz, ny, nx = data.shape
     finite = True
+    m00, m10, m20 = matrix[0, 0], matrix[1, 0], matrix[2, 0]
+    base_x = matrix[0, 3] + matrix[0, 1] * y + matrix[0, 2] * z
+    base_y = matrix[1, 3] + matrix[1, 1] * y + matrix[1, 2] * z
+    base_z = matrix[2, 3] + matrix[2, 1] * y + matrix[2, 2] * z
     for x in range(output.shape[2]):
-        _grid_point(matrix, x, y, z, point)
+        px = base_x + m00 * x
+        py = base_y + m10 * x
+        pz = base_z + m20 * x
         if direct_field:
-            # The field is defined on this exact output grid and is the first
-            # map. Integer voxel samples need no physical/index roundtrip or
-            # trilinear interpolation. Keep world+u and any later affine in
-            # their existing order; image sampling below is unchanged.
-            mapped_finite = _finite_point(point)
+            mapped_finite = _finite_xyz(px, py, pz)
             if mapped_finite:
-                for c in range(3):
-                    point[c] = point[c] + field[c, z, y, x]
-                mapped_finite = _finite_point(point)
+                px = px + field[0, z, y, x]
+                py = py + field[1, z, y, x]
+                pz = pz + field[2, z, y, x]
+                mapped_finite = _finite_xyz(px, py, pz)
                 if mapped_finite and mode == 3:
-                    _affine(point, linear, center, translation, temporary)
-                    mapped_finite = _finite_point(point)
+                    px, py, pz = _affine_scalar(px, py, pz, linear, center, translation)
+                    mapped_finite = _finite_xyz(px, py, pz)
         else:
-            mapped_finite = _map(point, field, field_inverse, field_origin, linear,
-                                 center, translation, mode, index, temporary)
+            px, py, pz, mapped_finite = _map_scalar(
+                px, py, pz, field, field_inverse, field_origin, linear,
+                center, translation, mode,
+            )
         if not mapped_finite:
             finite = False
             output[z, y, x] = default
             continue
-        _indices(point, inverse, origin, index)
-        if inside(index[0], index[1], index[2], nx, ny, nz):
+        i0, i1, i2 = _indices_scalar(px, py, pz, inverse, origin)
+        if inside(i0, i1, i2, nx, ny, nz):
             if nearest:
-                output[z, y, x] = data[int(math.floor(index[2] + .5)),
-                                        int(math.floor(index[1] + .5)),
-                                        int(math.floor(index[0] + .5))]
+                output[z, y, x] = data[int(math.floor(i2 + .5)),
+                                        int(math.floor(i1 + .5)),
+                                        int(math.floor(i0 + .5))]
             else:
-                output[z, y, x] = linear_value(data, index[0], index[1], index[2])
+                output[z, y, x] = linear_value(data, i0, i1, i2)
         else:
             output[z, y, x] = default
     return finite
@@ -165,20 +169,24 @@ def _pull_parallel(data, output, matrix, inverse, origin, field, field_inverse,
 @njit(cache=True, fastmath=False)
 def _field_row(output, matrix, field, field_inverse, field_origin, linear,
                center, translation, mode, z, y):
-    point = np.empty(3, np.float64)
-    original = np.empty(3, np.float64)
-    index = np.empty(3, np.float64)
-    temporary = np.empty(3, np.float64)
+    m00, m10, m20 = matrix[0, 0], matrix[1, 0], matrix[2, 0]
+    base_x = matrix[0, 3] + matrix[0, 1] * y + matrix[0, 2] * z
+    base_y = matrix[1, 3] + matrix[1, 1] * y + matrix[1, 2] * z
+    base_z = matrix[2, 3] + matrix[2, 1] * y + matrix[2, 2] * z
     finite = True
     for x in range(output.shape[3]):
-        _grid_point(matrix, x, y, z, point)
-        for c in range(3):
-            original[c] = point[c]
-        if not _map(point, field, field_inverse, field_origin, linear,
-                    center, translation, mode, index, temporary):
+        ox = base_x + m00 * x
+        oy = base_y + m10 * x
+        oz = base_z + m20 * x
+        px, py, pz, ok = _map_scalar(
+            ox, oy, oz, field, field_inverse, field_origin, linear,
+            center, translation, mode,
+        )
+        if not ok:
             finite = False
-        for c in range(3):
-            output[c, z, y, x] = point[c] - original[c]
+        output[0, z, y, x] = px - ox
+        output[1, z, y, x] = py - oy
+        output[2, z, y, x] = pz - oz
     return finite
 
 

@@ -69,9 +69,10 @@ class _SyNWorkspace32:
     """
     def __init__(self,grid):
         self.grid=grid
-        self.inverse=InverseWorkspace32(grid.shape_zyx)
+        self.inverse=InverseWorkspace32(grid.shape_zyx,packed=True)
         self.outputs=[[np.empty((3,*grid.shape_zyx),np.float32) for _ in range(4)] for _ in range(2)]
         self.smoothing=[np.empty((3,*grid.shape_zyx),np.float32) for _ in range(2)]
+        self.cc_updates=[np.empty((3,*grid.shape_zyx),np.float32) for _ in range(2)]
         self.valid=np.empty(grid.shape_zyx,np.bool_)
         self.iteration=0
 
@@ -96,20 +97,30 @@ def syn_step32(fixed,moving,state,*,linear_transform=None,radius=2,gradient_step
             if mask is not None:
                 if not np.all((mask.data==0)|(mask.data==1)):raise ValueError("Mask must be binary")
                 valid&=pull_image32(image32(mask),state.grid,field,linear,nearest=True).data!=0
-    fm,mf=neighborhood_cc_pair32(fmid,mmid,radius,valid=valid)
+    if private is not None:
+        fm,mf=neighborhood_cc_pair32(fmid,mmid,radius,valid=valid,
+            out_forward=private.cc_updates[0],out_reverse=private.cc_updates[1])
+    else:
+        fm,mf=neighborhood_cc_pair32(fmid,mmid,radius,valid=valid)
     forward_value,reverse_value=fm.value,mf.value
     forward_count,reverse_count=fm.valid_points,mf.valid_points
     if private is not None:
+        from fast_ants.backends.cpu.fp32.fields import _maximum_control32,scaled_compose_fields32
+        target_step=float(np.float32(gradient_step))
         # Reuse both smoothing passes for one side at a time, then recycle the
         # consumed raw metric update as its independent composition output.
         fs=smooth_field32(fm.update,update_variance,_buffers=private.smoothing)
-        fu,fscale=scale_update32(fs,gradient_step,_in_place=True)
-        ft=compose_fields32(fu,state.fixed_to_middle,_output=fm.update.data)
-        del fs,fu
+        fmax=_maximum_control32(fs)
+        ffactor=np.float32(target_step/fmax) if fmax>0 else np.float32(target_step)
+        fscale={'maximum_spacing_scaled_norm':fmax,'scale':float(ffactor),'effective_target':target_step}
+        ft=scaled_compose_fields32(fs,ffactor,state.fixed_to_middle,_output=fm.update.data)
+        del fs
         ms=smooth_field32(mf.update,update_variance,_buffers=private.smoothing)
-        mu,mscale=scale_update32(ms,gradient_step,_in_place=True)
-        mt=compose_fields32(mu,state.moving_to_middle,_output=mf.update.data)
-        del ms,mu
+        mmax=_maximum_control32(ms)
+        mfactor=np.float32(target_step/mmax) if mmax>0 else np.float32(target_step)
+        mscale={'maximum_spacing_scaled_norm':mmax,'scale':float(mfactor),'effective_target':target_step}
+        mt=scaled_compose_fields32(ms,mfactor,state.moving_to_middle,_output=mf.update.data)
+        del ms
     else:
         fs,ms=smooth_field32(fm.update,update_variance),smooth_field32(mf.update,update_variance)
         fu,fscale=scale_update32(fs,gradient_step);mu,mscale=scale_update32(ms,gradient_step)

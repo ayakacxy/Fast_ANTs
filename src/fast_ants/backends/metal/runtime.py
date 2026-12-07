@@ -15,7 +15,10 @@ DEFAULT_OPTIMIZATIONS=('parallel_prefix','parallel_max','parallel_range','parall
                        'parallel_moments','batched_inverse','device_mi_control','batch_mi_search',
                        'tiled_cc','fused_scaled_compose','cached_preparation','streamed_output_qa',
                        'fused_mi_finalize','cc_window_stats','overlapped_inverse',
-                       'deferred_syn_controls','async_control_prefetch')
+                       'deferred_syn_controls','async_control_prefetch',
+                       'packed_mi_geometry','dense_integer_mi','metal_zero_support',
+                       'fast_mi_derivative','unmasked_cc_fast','device_scaled_compose',
+                       'grid_3d_dispatch','fused_inverse_residual_step')
 # Paired statistics passed device contracts and warmed whole-pipeline A/B.
 # Legacy scalar-order convergence replay remains an explicit diagnostic.
 # Fixed-row SIMD value/derivative streams passed whole-registration A/B and
@@ -28,13 +31,7 @@ DEFAULT_OPTIMIZATIONS=('parallel_prefix','parallel_max','parallel_range','parall
 # Fused log preparation, centered separable CC and independent-work async
 # submission passed targeted GPU checks and warmed native ABBA comparison.
 AVAILABLE_OPTIMIZATIONS=frozenset((*DEFAULT_OPTIMIZATIONS,'reference_cc_convergence','value_inline_cubic',
-                                   'grouped_fixed_bins','fused_inverse_norms',
-                                   'streamed_mi_derivative','packed_mi_controls','inline_cc_gradient',
-                                   'streamed_mi_fixed_plan','parallel_moments','batched_inverse',
-                                   'device_mi_control','batch_mi_search','tiled_cc',
-                                   'fused_scaled_compose','cached_preparation','streamed_output_qa',
-                                   'fused_mi_finalize','cc_window_stats','overlapped_inverse',
-                                   'deferred_syn_controls','async_control_prefetch'))
+                                   'grouped_fixed_bins','fused_inverse_norms','inline_cc_gradient'))
 
 
 @lru_cache(None)
@@ -88,15 +85,24 @@ class MetalContext:
         self._record('device_to_host', reason, result)
         return result
 
-    def call(self, name, source, inputs, shapes, count, dtypes=None):
-        if count < 1:
-            raise ValueError('Kernel dispatch must have positive work count')
+    def call(self, name, source, inputs, shapes, count, dtypes=None, *, grid=None, threadgroup=None):
+        if grid is None:
+            if count < 1:
+                raise ValueError('Kernel dispatch must have positive work count')
+            grid = (count, 1, 1)
+            if threadgroup is None:
+                threadgroup = (min(count, 256), 1, 1)
+        else:
+            if len(grid) != 3 or min(grid) < 1:
+                raise ValueError('Kernel grid must have three positive dimensions')
+            if threadgroup is None:
+                threadgroup = (min(grid[0], 256), 1, 1)
         arrays = list(inputs.values())
         if any(not isinstance(a, mx.array) or a.dtype not in (mx.float32,mx.uint32,mx.int32,mx.bool_) for a in arrays):
             raise ValueError('Only explicit FP32/integer device arrays may enter Metal kernels')
         self.kernels[name] += 1
         result = _kernel(name, tuple(inputs), source, len(shapes))(
-            inputs=arrays, grid=(count,1,1), threadgroup=(min(count,256),1,1),
+            inputs=arrays, grid=tuple(grid), threadgroup=tuple(threadgroup),
             output_shapes=[tuple(s) for s in shapes],
             output_dtypes=dtypes or [mx.float32]*len(shapes), stream=mx.gpu)
         return result[0] if len(result)==1 else result

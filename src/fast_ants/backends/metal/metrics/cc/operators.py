@@ -21,6 +21,19 @@ class MetalCCOps:
         return CCEvaluation(value,MetalField(update,fixed.grid),count)
 
     def _cc_pair_arrays(self,fixed,moving,radius,valid):
+        if valid is None and 'unmasked_cc_fast' in self.context.optimizations and 'cc_window_stats' in self.context.optimizations:
+            from fast_ants.backends.metal.metrics.cc.window import cc_pair_unmasked
+            from fast_ants.backends.metal.images import _axial_shift_info
+            spacing=fixed.grid.spacing_xyz
+            shift=fixed.grid.lps_to_index[:3,:3]@np.diag(spacing*.5)
+            axial=_axial_shift_info(shift) is not None
+            return cc_pair_unmasked(self.context,fixed.data,moving.data,
+                None if axial else self.gradient(fixed),
+                None if axial else self.gradient(moving),
+                radius,shift=shift,spacing=spacing)
+        if valid is None:
+            valid=self.context.call('valid_ones','out0[thread_position_in_grid.x]=true;',{},
+                                    [fixed.data.shape],fixed.data.size,[mx.bool_])
         if 'cc_window_stats' in self.context.optimizations:
             from fast_ants.backends.metal.metrics.cc.window import cc_pair as window_cc_pair
             return window_cc_pair(self.context,fixed.data,moving.data,
@@ -40,10 +53,7 @@ class MetalCCOps:
     def cc_pair(self,fixed,moving,radius=2,valid=None,*,_defer_control=False):
         if not fixed.grid.same_geometry(moving.grid):raise ValueError('CC grid mismatch')
         if not isinstance(radius,int) or radius<0:raise ValueError('CC radius must be a nonnegative integer')
-        if valid is None:
-            valid=self.context.call('valid_ones','out0[thread_position_in_grid.x]=true;',{},
-                                    [fixed.data.shape],fixed.data.size,[mx.bool_])
-        if valid.dtype!=mx.bool_ or valid.shape!=fixed.data.shape:raise ValueError('CC validity grid/type mismatch')
+        if valid is not None and (valid.dtype!=mx.bool_ or valid.shape!=fixed.data.shape):raise ValueError('CC validity grid/type mismatch')
         previous=self.context.defer_cc_score;self.context.defer_cc_score=bool(_defer_control)
         try:
             forward,reverse,value,count=self._cc_pair_arrays(fixed,moving,radius,valid)

@@ -11,7 +11,9 @@ import numpy as np
 
 from fast_ants.backends.cpu.fp64.metrics.cc import neighborhood_cc
 from fast_ants.backends.cpu.fp64.metrics.cc import neighborhood_cc_pair
+from fast_ants.backends.cpu.common.reductions import maximum_norm
 from fast_ants.backends.cpu.fp64.fields import compose_fields
+from fast_ants.backends.cpu.fp64.fields import scaled_compose_fields
 from fast_ants.backends.cpu.fp64.fields import invert_field
 from fast_ants.backends.cpu.fp64.fields import resample_field
 from fast_ants.backends.cpu.fp64.fields import scale_update
@@ -35,6 +37,7 @@ class _SyNWorkspace:
         self.inverse=_InversionWorkspace(grid.shape_zyx,packed=True)
         self.outputs=[[np.empty((3,*grid.shape_zyx),np.float64) for _ in range(4)] for _ in range(2)]
         self.smoothing=[np.empty((3,*grid.shape_zyx),np.float64) for _ in range(2)]
+        self.cc_updates=[np.empty((3,*grid.shape_zyx),np.float64) for _ in range(2)]
         self.valid=np.empty(grid.shape_zyx,np.bool_)
         self.iteration=0
 
@@ -65,20 +68,29 @@ def syn_step(fixed, moving, state, *, linear_transform=None, radius=2, gradient_
     mmid = apply_image(moving,state.grid,moving_pull)
     fmask = None if fixed_mask is None else apply_image(fixed_mask,state.grid,fixed_pull,'NearestNeighbor')
     mmask = None if moving_mask is None else apply_image(moving_mask,state.grid,moving_pull,'NearestNeighbor')
-    forward_metric, reverse_metric = neighborhood_cc_pair(fmid,mmid,radius,fixed_mask=fmask,moving_mask=mmask)
+    if _workspace is not None and not capture and fmask is None and mmask is None:
+        forward_metric, reverse_metric = neighborhood_cc_pair(
+            fmid, mmid, radius,
+            out_forward=_workspace.cc_updates[0], out_reverse=_workspace.cc_updates[1])
+    else:
+        forward_metric, reverse_metric = neighborhood_cc_pair(fmid,mmid,radius,fixed_mask=fmask,moving_mask=mmask)
     forward_value,reverse_value=forward_metric.value,reverse_metric.value
     forward_count,reverse_count=forward_metric.valid_points,reverse_metric.valid_points
     if _workspace is not None and not capture:
         # Complete one independent side before reusing scratch for the other.
         # The consumed raw update buffer becomes the composition output.
         f_smoothed=smooth_field(forward_metric.update,update_variance,_buffers=_workspace.smoothing)
-        f_update,fscale=scale_update(f_smoothed,gradient_step,_inplace=True)
-        f_composed=compose_fields(f_update,state.fixed_to_middle,_output=forward_metric.update.data,_valid=_workspace.valid)
-        del f_update,f_smoothed
+        fmax=float(maximum_norm(f_smoothed.data,f_smoothed.grid.spacing_xyz))
+        ffactor=float(gradient_step/fmax if fmax>0 else gradient_step)
+        fscale={'maximum_spacing_scaled_norm':fmax,'scale':ffactor}
+        f_composed=scaled_compose_fields(f_smoothed,ffactor,state.fixed_to_middle,_output=forward_metric.update.data,_valid=_workspace.valid)
+        del f_smoothed
         m_smoothed=smooth_field(reverse_metric.update,update_variance,_buffers=_workspace.smoothing)
-        m_update,mscale=scale_update(m_smoothed,gradient_step,_inplace=True)
-        m_composed=compose_fields(m_update,state.moving_to_middle,_output=reverse_metric.update.data,_valid=_workspace.valid)
-        del m_update,m_smoothed,forward_metric,reverse_metric,fmid,mmid,fmask,mmask
+        mmax=float(maximum_norm(m_smoothed.data,m_smoothed.grid.spacing_xyz))
+        mfactor=float(gradient_step/mmax if mmax>0 else gradient_step)
+        mscale={'maximum_spacing_scaled_norm':mmax,'scale':mfactor}
+        m_composed=scaled_compose_fields(m_smoothed,mfactor,state.moving_to_middle,_output=reverse_metric.update.data,_valid=_workspace.valid)
+        del m_smoothed,forward_metric,reverse_metric,fmid,mmid,fmask,mmask
     else:
         f_smoothed = smooth_field(forward_metric.update,update_variance)
         m_smoothed = smooth_field(reverse_metric.update,update_variance)

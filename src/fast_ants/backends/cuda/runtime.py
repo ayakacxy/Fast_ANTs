@@ -25,6 +25,16 @@ def _kernel(name, declarations, source, outputs):
     return cp.RawKernel(code, 'fastants_'+name, options=OPTIONS)
 
 
+@lru_cache(128)
+def _kernel_custom(name, declarations, source, outputs):
+    arguments = [f'const {kind}* {key}' for key,kind in declarations]
+    arguments += [f'{kind}* out{i}' for i,kind in enumerate(outputs)]
+    arguments.append('const unsigned int nwork')
+    code = HEADER+'\nextern "C" __global__ void fastants_'+name+'('+', '.join(arguments)+''') {
+        '''+source+'\n}\n'
+    return cp.RawKernel(code, 'fastants_'+name, options=OPTIONS)
+
+
 class CUDAContext:
     """Custom FP32 kernels with explicit transfers and no CPU fallback.
 
@@ -106,18 +116,28 @@ class CUDAContext:
             raise ValueError('Control download exceeds declared bound: '+reason)
         return self.download(values,'control_'+reason)
 
-    def call(self,name,source,inputs,shapes,count,dtypes=None):
+    def call(self,name,source,inputs,shapes,count,dtypes=None,*,grid=None,block=None):
         if count<1 or count>np.iinfo(np.uint32).max:
             raise ValueError('Kernel dispatch requires a positive uint32 work count')
+        if (grid is None)!=(block is None):
+            raise ValueError('Custom CUDA launch requires both grid and block')
         arrays=[self.require(value) for value in inputs.values()]
         dtypes=[np.dtype(dtype) for dtype in (dtypes or [np.float32]*len(shapes))]
         if len(dtypes)!=len(shapes) or any(dtype not in DTYPES for dtype in dtypes):
             raise ValueError('CUDA output shapes and supported dtypes must match')
         declarations=tuple((key,DTYPES[value.dtype]) for key,value in inputs.items())
+        output_types=tuple(DTYPES[dtype] for dtype in dtypes)
+        if grid is None:
+            launch_grid=((count+255)//256,)
+            launch_block=(256,)
+            kernel=_kernel(name,declarations,source,output_types)
+        else:
+            launch_grid=tuple(int(x) for x in grid)
+            launch_block=tuple(int(x) for x in block)
+            kernel=_kernel_custom(name,declarations,source,output_types)
         with self.device,self.stream:
             result=[cp.empty(tuple(shape),dtype=dtype) for shape,dtype in zip(shapes,dtypes)]
-            kernel=_kernel(name,declarations,source,tuple(DTYPES[dtype] for dtype in dtypes))
-            kernel(((count+255)//256,),(256,),(*arrays,*result,np.uint32(count)),stream=self.stream)
+            kernel(launch_grid,launch_block,(*arrays,*result,np.uint32(count)),stream=self.stream)
         self.kernels[name]+=1
         return result[0] if len(result)==1 else result
 

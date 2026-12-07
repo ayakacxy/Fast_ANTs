@@ -27,10 +27,11 @@ def preprocess_image(image, winsorization=None, histogram_matching=False, profil
     return Image(output,image.grid,{**image.metadata,"preprocessing_profile":profile})
 
 
-def prepare_level(fixed, moving, shrink_factor, sigma, sigma_units="vox"):
+def prepare_level(fixed, moving, shrink_factor, sigma, sigma_units="vox", *, _smooth=None):
     # RegistrationMethodv4 shrinks the virtual domain; it keeps both metric
     # images at full resolution after smoothing. SyN later resamples them onto
     # the virtual grid inside its own update calculation.
-    return PyramidLevel(smooth_image(fixed, sigma, sigma_units), smooth_image(moving, sigma, sigma_units),
+    smooth = smooth_image if _smooth is None else _smooth
+    return PyramidLevel(smooth(fixed, sigma, sigma_units), smooth(moving, sigma, sigma_units),
                         shrink_grid(fixed.grid, shrink_factor), shrink_factor, sigma, sigma_units)
 

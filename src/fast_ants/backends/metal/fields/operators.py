@@ -21,23 +21,33 @@ class MetalFieldOps:
     def download_field(self,field,reason='final_output'):
         return DisplacementField(self.context.download(field.data,reason),field.grid)
 
-    def smooth_field(self,field,variance):
+    def smooth_field(self,field,variance,*,_return_max_tiles=False):
         if not np.isfinite(variance) or variance<0:raise ValueError('Invalid field variance')
-        if variance==0:return MetalField(field.data,field.grid)
+        if variance==0:
+            result=MetalField(field.data,field.grid)
+            return (result,None) if _return_max_tiles else result
         values=field.data
         weight=np.float32(1-variance/.5 if variance<.5 else 1.)
         if 'direct_field_convolution' in self.context.optimizations:
+            max_tiles=None
             for dimension in range(3):
                 kernel=discrete_gaussian_kernel(variance,field.grid.shape_xyz[dimension])
-                values=dense.convolve_field(self.context,values,kernel,dimension,
-                    field.data if dimension==2 else None,weight)
-            return MetalField(values,field.grid)
+                if dimension==2 and _return_max_tiles:
+                    values,scores,indices=dense.convolve_field(self.context,values,kernel,dimension,
+                        field.data,weight,return_max_tiles=True,spacing=field.grid.spacing_xyz)
+                    max_tiles=(scores,indices)
+                else:
+                    values=dense.convolve_field(self.context,values,kernel,dimension,
+                        field.data if dimension==2 else None,weight)
+            result=MetalField(values,field.grid)
+            return (result,max_tiles) if _return_max_tiles else result
         for dimension in range(3):
             kernel=discrete_gaussian_kernel(variance,field.grid.shape_xyz[dimension])
             moved=mx.moveaxis(values,3-dimension,-1);shape=moved.shape
             result=dense.convolve(self.context,moved.reshape(-1,shape[-1]),kernel)
             values=mx.moveaxis(result.reshape(shape),-1,3-dimension)
-        return MetalField(dense.mix_boundary(self.context,values,field.data,weight),field.grid)
+        result=MetalField(dense.mix_boundary(self.context,values,field.data,weight),field.grid)
+        return (result,None) if _return_max_tiles else result
 
     def compose(self,outer,inner):
         inverse=outer.grid.lps_to_index[:3,:3]

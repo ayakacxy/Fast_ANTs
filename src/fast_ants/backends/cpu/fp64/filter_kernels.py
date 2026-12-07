@@ -117,40 +117,48 @@ def _recursive_lines_serial(lines, numerator, denominator, anticausal, causal_bo
 
 
 @njit(cache=True, fastmath=False, parallel=True)
-def _recursive_lines_parallel(lines, numerator, denominator, anticausal, causal_boundary, anti_boundary):
+def _recursive_lines_parallel(lines, numerator, denominator, anticausal, causal_boundary, anti_boundary, tasks):
     output = np.empty(lines.shape, dtype=np.float64)
-    for line_number in prange(lines.shape[0]):
-        values = lines[line_number]
-        length = values.size
-        forward, backward = np.empty(length, np.float64), np.empty(length, np.float64)
-        for i in range(length):
-            feed = 0.0
-            feedback = 0.0
-            for k in range(4):
-                feed += numerator[k] * values[max(0, i-k)]
-                if i-k-1 >= 0:
-                    feedback += denominator[k] * forward[i-k-1]
-                else:
-                    feedback += causal_boundary[k] * values[0]
-            forward[i] = feed - feedback
-        for i in range(length-1, -1, -1):
-            feed = 0.0
-            feedback = 0.0
-            for k in range(4):
-                feed += anticausal[k] * values[min(length-1, i+k+1)]
-                if i+k+1 < length:
-                    feedback += denominator[k] * backward[i+k+1]
-                else:
-                    feedback += anti_boundary[k] * values[length-1]
-            backward[i] = feed - feedback
-        for i in range(length):
-            output[line_number, i] = forward[i] + backward[i]
+    total_lines, length = lines.shape
+    for task in prange(tasks):
+        t = np.int64(task)
+        start = (total_lines * t) // tasks
+        end = (total_lines * (t + 1)) // tasks
+        if start >= end:
+            continue
+        forward = np.empty(length, np.float64)
+        backward = np.empty(length, np.float64)
+        for line_number in range(start, end):
+            values = lines[line_number]
+            for i in range(length):
+                feed = 0.0
+                feedback = 0.0
+                for k in range(4):
+                    feed += numerator[k] * values[max(0, i-k)]
+                    if i-k-1 >= 0:
+                        feedback += denominator[k] * forward[i-k-1]
+                    else:
+                        feedback += causal_boundary[k] * values[0]
+                forward[i] = feed - feedback
+            for i in range(length-1, -1, -1):
+                feed = 0.0
+                feedback = 0.0
+                for k in range(4):
+                    feed += anticausal[k] * values[min(length-1, i+k+1)]
+                    if i+k+1 < length:
+                        feedback += denominator[k] * backward[i+k+1]
+                    else:
+                        feedback += anti_boundary[k] * values[length-1]
+                backward[i] = feed - feedback
+            for i in range(length):
+                output[line_number, i] = forward[i] + backward[i]
     return output
 
 
 def recursive_lines(lines, numerator, denominator, anticausal, causal_boundary, anti_boundary):
     if lines.size >= _PARALLEL_VALUES and lines.shape[0] >= 8 and get_num_threads() > 1:
-        return _recursive_lines_parallel(lines, numerator, denominator, anticausal, causal_boundary, anti_boundary)
+        tasks = min(lines.shape[0], max(1, get_num_threads() * 4))
+        return _recursive_lines_parallel(lines, numerator, denominator, anticausal, causal_boundary, anti_boundary, tasks)
     return _recursive_lines_serial(lines, numerator, denominator, anticausal, causal_boundary, anti_boundary)
 
 
@@ -369,3 +377,46 @@ def mix_field_inplace(data,original,weight,use_parallel):
                 for y in range(ny):
                     _mix_owned_row(data,original,weight,c,z,y,data)
     return data
+
+
+@njit(cache=True, fastmath=False, inline="always")
+def _field_z_mix_row(data, kernel, original, weight, c, z, y, output):
+    _, nz, ny, nx = data.shape
+    if z == 0 or z == nz - 1 or y == 0 or y == ny - 1:
+        for x in range(nx):
+            output[c, z, y, x] = 0.0
+        return
+    radius = kernel.size // 2
+    for x in range(nx):
+        output[c, z, y, x] = 0.0
+    for k in range(kernel.size):
+        source_z = min(max(z + k - radius, 0), nz - 1)
+        coefficient = kernel[k]
+        for x in range(1, nx - 1):
+            output[c, z, y, x] += coefficient * data[c, source_z, y, x]
+    if weight == 1.0:
+        if nx >= 1:
+            output[c, z, y, 0] = 0.0
+            output[c, z, y, nx - 1] = 0.0
+    else:
+        one_minus_w = 1.0 - weight
+        output[c, z, y, 0] = 0.0
+        for x in range(1, nx - 1):
+            output[c, z, y, x] = output[c, z, y, x] * weight + original[c, z, y, x] * one_minus_w
+        if nx > 1:
+            output[c, z, y, nx - 1] = 0.0
+
+
+@njit(cache=True, fastmath=False, parallel=True)
+def convolve_field_z_mix_into(data, kernel, original, weight, output, use_parallel):
+    nz, ny = data.shape[1:3]
+    if use_parallel:
+        for task in prange(data.shape[0] * nz * ny):
+            row = np.int64(task)
+            _field_z_mix_row(data, kernel, original, weight, row // (nz * ny), (row // ny) % nz, row % ny, output)
+    else:
+        for c in range(data.shape[0]):
+            for z in range(nz):
+                for y in range(ny):
+                    _field_z_mix_row(data, kernel, original, weight, c, z, y, output)
+    return output

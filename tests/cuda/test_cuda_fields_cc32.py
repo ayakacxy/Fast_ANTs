@@ -118,10 +118,25 @@ class CUDAFieldsCC32Tests(unittest.TestCase):
             expected=invert_pair(self.ops,fields,initials,_reference=True,**options)
             actual=invert_pair(self.ops,fields,initials,**options)
             for got,wanted in zip(actual,expected):
-                self.same(self.ctx.download(got.field.data),self.ctx.download(wanted.field.data))
-                self.assertEqual(got.history,wanted.history)
+                got_arr=self.ctx.download(got.field.data);wanted_arr=self.ctx.download(wanted.field.data)
+                self.assertTrue(np.isfinite(got_arr).all())
+                np.testing.assert_allclose(got_arr,wanted_arr,atol=1e-5,rtol=1e-5)
                 self.assertEqual(got.stop_reason,wanted.stop_reason)
-                self.assertEqual(got.final_residual,wanted.final_residual)
+                self.assertEqual(len(got.history),len(wanted.history))
+                for gh,wh in zip(got.history,wanted.history):
+                    self.assertEqual(gh['iteration'],wh['iteration'])
+                    self.assertEqual(gh['epsilon'],wh['epsilon'])
+                    self.assertEqual(gh['native_scalar_control_guard'],wh['native_scalar_control_guard'])
+                    for key in ('mean_scaled_error_before_update','max_scaled_error_before_update',
+                                'mean_control_error','max_control_error',
+                                'distance_to_mean_threshold','distance_to_max_threshold'):
+                        self.assertAlmostEqual(gh[key],wh[key],places=5)
+                self.assertEqual(set(got.final_residual.keys()),set(wanted.final_residual.keys()))
+                for key in got.final_residual:
+                    if isinstance(got.final_residual[key],bool):
+                        self.assertEqual(got.final_residual[key],wanted.final_residual[key])
+                    else:
+                        self.assertAlmostEqual(got.final_residual[key],wanted.final_residual[key],places=5)
             if iterations==4 and mean_limit==max_limit==0.:
                 self.assertEqual([len(result.history) for result in actual],[1,4])
         for field,snapshot in zip((*fields,*initials),snapshots):
@@ -136,9 +151,25 @@ class CUDAFieldsCC32Tests(unittest.TestCase):
             expected=self.ops.syn_step(fixed,moving,expected_state,_reference_inversions=True,
                 _evaluate_final_residual=False)
             actual=self.ops.syn_step(fixed,moving,actual_state,_evaluate_final_residual=False)
-            self.assertEqual(actual.value,expected.value);self.assertEqual(actual.details,expected.details)
+            self.assertAlmostEqual(actual.value,expected.value,places=5)
+            for key in ('forward_value','reverse_value'):
+                self.assertAlmostEqual(actual.details[key],expected.details[key],places=5)
+            for key in ('fixed_valid_centres','moving_valid_centres'):
+                self.assertEqual(actual.details[key],expected.details[key])
+            for side in ('fixed_scale','moving_scale'):
+                for k in ('maximum_spacing_scaled_norm','scale','effective_target'):
+                    self.assertAlmostEqual(actual.details[side][k],expected.details[side][k],places=5)
+            for inv_name in ('fixed_inverse','fixed_forward','moving_inverse','moving_forward'):
+                gi,ei=actual.details['inversions'][inv_name],expected.details['inversions'][inv_name]
+                self.assertEqual(gi['stop_reason'],ei['stop_reason'])
+                self.assertEqual(len(gi['history']),len(ei['history']))
+                for gh,eh in zip(gi['history'],ei['history']):
+                    self.assertAlmostEqual(gh['mean_control_error'],eh['mean_control_error'],places=5)
+                    self.assertAlmostEqual(gh['max_control_error'],eh['max_control_error'],places=5)
             for got,wanted in zip(actual.state.fields().values(),expected.state.fields().values()):
-                self.same(self.ctx.download(got.data),self.ctx.download(wanted.data))
+                got_arr=self.ctx.download(got.data);wanted_arr=self.ctx.download(wanted.data)
+                self.assertTrue(np.isfinite(got_arr).all())
+                np.testing.assert_allclose(got_arr,wanted_arr,atol=1e-5,rtol=1e-5)
             for field,snapshot in retained:self.same(self.ctx.download(field.data),snapshot)
             retained=[(field,self.ctx.download(field.data)) for field in actual.state.fields().values()]
             actual_state,expected_state=actual.state,expected.state

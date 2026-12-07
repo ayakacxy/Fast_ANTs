@@ -16,7 +16,7 @@ from fast_ants.backends.cpu.fp64.sampling_kernels import inside
 
 @njit(cache=True, fastmath=False)
 def _residual_row(outer, inner, inverse_linear, spacing, residual, norms,
-                  store_residual, packed, z, y):
+                  store_residual, store_norms, packed, z, y):
     _,nz,ny,nx=inner.shape
     finite=True
     total,maximum=0.0,0.0
@@ -42,7 +42,8 @@ def _residual_row(outer, inner, inverse_linear, spacing, residual, norms,
             finite=False
         q0,q1,q2=v0/spacing[0],v1/spacing[1],v2/spacing[2]
         value=math.sqrt(q0*q0+q1*q1+q2*q2)
-        norms[z,y,x]=value
+        if store_norms:
+            norms[z,y,x]=value
         total+=value
         maximum=max(maximum,value)
     return finite,total,maximum
@@ -50,7 +51,7 @@ def _residual_row(outer, inner, inverse_linear, spacing, residual, norms,
 
 @njit(cache=True, fastmath=False, parallel=True)
 def inversion_residual_into(outer,inner,inverse_linear,spacing,residual,norms,
-                            finite,partials,store_residual,use_parallel,packed=False):
+                            finite,partials,store_residual,use_parallel,packed=False,store_norms=True):
     """Write residual/norm scratch, collecting reductions without a volume scan."""
     _,nz,ny,nx=inner.shape
     count=nz*ny
@@ -58,12 +59,12 @@ def inversion_residual_into(outer,inner,inverse_linear,spacing,residual,norms,
         for task in prange(count):
             row=np.int64(task);z,y=row//ny,row%ny
             finite[z,y],partials[row,0],partials[row,1]=_residual_row(
-                outer,inner,inverse_linear,spacing,residual,norms,store_residual,packed,z,y)
+                outer,inner,inverse_linear,spacing,residual,norms,store_residual,store_norms,packed,z,y)
     else:
         for row in range(count):
             z,y=row//ny,row%ny
             finite[z,y],partials[row,0],partials[row,1]=_residual_row(
-                outer,inner,inverse_linear,spacing,residual,norms,store_residual,packed,z,y)
+                outer,inner,inverse_linear,spacing,residual,norms,store_residual,store_norms,packed,z,y)
     # O(rows) scratch traffic instead of another O(voxels) norm scan. All terms
     # are nonnegative; the balanced tree bounds accumulation depth. Retain the
     # old behavior of reporting +inf when finite displacements overflow norms.

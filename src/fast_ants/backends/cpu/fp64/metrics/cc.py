@@ -15,7 +15,8 @@ from fast_ants.core.fields import DisplacementField
 
 
 
-def neighborhood_cc_pair(fixed, moving, radius=2, *, fixed_mask=None, moving_mask=None):
+def neighborhood_cc_pair(fixed, moving, radius=2, *, fixed_mask=None, moving_mask=None,
+                         out_forward=None, out_reverse=None):
     """Two directed source-order evaluations, with a shared unmasked traversal."""
     if fixed_mask is not None or moving_mask is not None:
         return (neighborhood_cc(fixed, moving, radius, fixed_mask=fixed_mask, moving_mask=moving_mask),
@@ -30,7 +31,8 @@ def neighborhood_cc_pair(fixed, moving, radius=2, *, fixed_mask=None, moving_mas
     fs, rs, forward, reverse = local_cc_pair(
         np.asarray(fixed.data, dtype=np.float64), np.asarray(moving.data, dtype=np.float64),
         radii.astype(np.int64), fixed.grid.index_to_lps, fixed.grid.origin,
-        fixed.grid.lps_to_index[:3, :3], fixed.grid.spacing_xyz)
+        fixed.grid.lps_to_index[:3, :3], fixed.grid.spacing_xyz,
+        out_forward=out_forward, out_reverse=out_reverse)
     count = fixed.data.size
     return (CCEvaluation(float(fs/count), DisplacementField(forward, fixed.grid), count),
             CCEvaluation(float(rs/count), DisplacementField(reverse, fixed.grid), count))

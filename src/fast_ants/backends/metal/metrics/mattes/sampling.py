@@ -193,3 +193,140 @@ def stream_value_histograms(ctx, data, points, bins, moving_range, mapping,
     joint, fixed_counts, derivative, valid_count = merged
     return joint, fixed_counts, derivative, valid_count, float(width)
 
+
+def pack_value_controls(mapping):
+    """Pack per-evaluation affine mapping decomposition into one uint32 array."""
+    linear, offset, _ = (np.asarray(value) for value in mapping)
+    if linear.shape != (3, 3) or offset.shape != (3,) or not (np.isfinite(linear).all() and np.isfinite(offset).all()):
+        raise ValueError('Invalid bounded affine geometry for streaming MI value')
+    rounded_linear, rounded_offset = np.rint(linear), np.rint(offset)
+    limits = np.iinfo(np.int32)
+    if any(np.any((a < limits.min) | (a > limits.max)) for a in (rounded_linear, rounded_offset)):
+        raise ValueError('Streaming MI value affine decomposition exceeds int32')
+    integer = rounded_linear.astype(np.int32)
+    integer_offset = rounded_offset.astype(np.int32)
+    residual = np.asarray(linear - integer, np.float32)
+    residual_offset = np.asarray(offset - integer_offset, np.float32)
+    return np.concatenate((
+        integer.reshape(-1).view(np.uint32),
+        integer_offset.reshape(-1).view(np.uint32),
+        residual.reshape(-1).view(np.uint32),
+        residual_offset.reshape(-1).view(np.uint32),
+    ))
+
+
+def fast_value_histograms(ctx, data, points, bins, mapping, fixed_plan, tasks,
+                          static_constants, *, dense_shape=None, zero_support=None,
+                          zero_in_range=False, zero_mbin=2):
+    """Balanced-task GPU value MI with packed controls, implicit dense coords and zero support."""
+    from fast_ants.backends.metal.metrics.mattes.histogram import merge_task_controls
+
+    nz, ny, nx = data.shape
+    bins = int(bins)
+    T = tasks.task_count
+    use_dense = dense_shape is not None
+    use_zero = zero_support is not None
+    fx, fy, fz = dense_shape if use_dense else (1, 1, 1)
+    coord_block = '''
+        uint n = indices[logical];
+        int3 pt = int3(int(n % meta[5]), int((n / meta[5]) % meta[6]), int(n / (meta[5] * meta[6])));
+        int3 q = pt - int3(int(static_c[0]), int(static_c[1]), int(static_c[2]));
+        int3 base = int3(0); float3 position = float3(0);
+        for (int c = 0; c < 3; c++) {
+          int i0 = as_type<int>(control[3*c]), i1 = as_type<int>(control[3*c+1]), i2 = as_type<int>(control[3*c+2]);
+          float r0 = as_type<float>(control[12+3*c]), r1 = as_type<float>(control[12+3*c+1]), r2 = as_type<float>(control[12+3*c+2]);
+          int b = as_type<int>(control[9+c]) + i0*q.x + i1*q.y + i2*q.z;
+          float value = as_type<float>(control[21+c]);
+          value = metal::fma(r0, float(q.x), value);
+          value = metal::fma(r1, float(q.y), value);
+          value = metal::fma(r2, float(q.z), value);
+          base[c] = b; position[c] = value;
+        }''' if use_dense else '''
+        uint n = indices[logical];
+        bool finite_point = true;
+        for (int j = 0; j < 3; j++) finite_point = finite_point && metal::isfinite(points[3*n+j]);
+        if (!finite_point) { bad++; continue; }
+        int3 base = int3(0); float3 position = float3(0);
+        for (int c = 0; c < 3; c++) {
+          int b = as_type<int>(control[9+c]); float value = as_type<float>(control[21+c]);
+          for (int j = 0; j < 3; j++) {
+            float q = points[3*n+j] - static_c[j];
+            int whole = int(metal::floor(q)); float fraction = q - float(whole);
+            int iv = as_type<int>(control[3*c+j]);
+            float rv = as_type<float>(control[12+3*c+j]);
+            b += iv * whole;
+            value = metal::fma(rv, float(whole), value);
+            value = metal::fma(float(iv) + rv, fraction, value);
+          }
+          base[c] = b; position[c] = value;
+        }'''
+    zero_block = '''
+        int zcx = metal::clamp(base.x + int(metal::floor(position.x)), 0, dimensions.x - 1);
+        int zcy = metal::clamp(base.y + int(metal::floor(position.y)), 0, dimensions.y - 1);
+        int zcz = metal::clamp(base.z + int(metal::floor(position.z)), 0, dimensions.z - 1);
+        if (zero_support[idx(zcx, zcy, zcz, dimensions)]) {
+          if (meta[7]) { zero_count++; count++; }
+          continue;
+        }''' if use_zero else ''
+    source = 'constexpr uint NB=' + str(bins) + 'u;\n' + '''
+      uint gid = thread_position_in_grid.x, lane = gid % 32u, task = gid / 32u;
+      uint begin = task_begins[task], end = task_ends[task];
+      int3 dimensions = int3(int(meta[0]), int(meta[1]), int(meta[2]));
+      float2 accum[NB];
+      for (uint j = 0; j < NB; j++) accum[j] = float2(0);
+      uint count = 0, bad = 0, zero_count = 0;
+      for (uint logical = begin + lane; logical < end; logical += 32u) {
+    ''' + coord_block + '''
+        if (!local_inside(base, position, dimensions)) continue;
+    ''' + zero_block + '''
+        float pixel = local_at(data, base, position, dimensions);
+        if (!metal::isfinite(pixel)) { bad++; continue; }
+        if (pixel < static_c[3] || pixel > static_c[4]) continue;
+        float term = pixel / static_c[6] - static_c[7];
+        if (!metal::isfinite(term)) { bad++; continue; }
+        int moving_bin = metal::clamp(int(term), 2, int(NB) - 3);
+        float fraction = term - float(moving_bin);
+        count++;
+        for (int j = moving_bin - 1; j < moving_bin + 3; j++)
+          accum[j] = compensated(accum[j], cubic(float(j - moving_bin) - fraction));
+      }
+      uint zero_total = metal::simd_sum(zero_count);
+      int zero_mbin = int(meta[8]);
+      for (uint j = 0; j < NB; j++) {
+        float value = metal::simd_sum(accum[j].x);
+        if (lane == 0) {
+          if (zero_total > 0u && int(j) >= zero_mbin - 1 && int(j) <= zero_mbin + 2)
+            value += float(zero_total) * static_c[35u + uint(int(j) - (zero_mbin - 1))];
+          out0[task * NB + j] = value;
+        }
+      }
+      uint selected = metal::simd_sum(count), invalid = metal::simd_sum(bad);
+      if (lane == 0) {
+        out1[task] = selected;
+        out2[task] = invalid;
+      }'''
+    inputs = {
+        'data': data,
+        'indices': fixed_plan.indices,
+        'task_begins': tasks.begins,
+        'task_ends': tasks.ends,
+        'control': ctx.upload(pack_value_controls(mapping), 'mattes_value_control', np.uint32),
+        'static_c': static_constants,
+        'meta': ctx.meta(nx, ny, nz, bins, T, fx, fy, int(bool(zero_in_range)), int(zero_mbin)),
+    }
+    name = 'fast_value_mi32_b' + str(bins)
+    if use_dense:
+        name += '_dense'
+    else:
+        inputs['points'] = points
+    if use_zero:
+        inputs['zero_support'] = zero_support
+        name += '_zs'
+    sums, counts, bad = ctx.call(
+        name, source, inputs,
+        [(T, bins, 1), (T,), (T,)], T * 32,
+        [mx.float32, mx.uint32, mx.uint32],
+        grid=(T * 32, 1, 1), threadgroup=(32, 1, 1),
+    )
+    return merge_task_controls(ctx, sums, counts, bad, tasks, bins, 0)
+

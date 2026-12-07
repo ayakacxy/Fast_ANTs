@@ -288,6 +288,43 @@ def compose32(outer,inner,index_linear,index_offset,outer_inverse):
     return compose_into32(outer,inner,index_linear,index_offset,outer_inverse,output)
 
 
+@njit(cache=True,fastmath=False,parallel=True)
+def scaled_compose_into32(outer,outer_scale,inner,index_linear,index_offset,outer_inverse,output):
+    """Compose ``(outer_scale * outer) o inner`` without scaling outer into DRAM."""
+    _,nz,ny,nx=inner.shape
+    _,oz,oy,ox=outer.shape
+    for task in prange(nz*ny):
+        row=np.int64(task)
+        z,y=row//ny,row%ny
+        for x in range(nx):
+            d0,d1,d2=inner[0,z,y,x],inner[1,z,y,x],inner[2,z,y,x]
+            px=_compose_index32(0,x,y,z,d0,d1,d2,index_linear,index_offset,outer_inverse)
+            py=_compose_index32(1,x,y,z,d0,d1,d2,index_linear,index_offset,outer_inverse)
+            pz=_compose_index32(2,x,y,z,d0,d1,d2,index_linear,index_offset,outer_inverse)
+            if inside32(px,py,pz,ox,oy,oz):
+                px=min(max(px,ZERO),np.float32(ox-1))
+                py=min(max(py,ZERO),np.float32(oy-1))
+                pz=min(max(pz,ZERO),np.float32(oz-1))
+                x0,y0,z0=int(np.floor(px)),int(np.floor(py)),int(np.floor(pz))
+                x1,y1,z1=min(x0+1,ox-1),min(y0+1,oy-1),min(z0+1,oz-1)
+                dx,dy,dz=px-np.float32(x0),py-np.float32(y0),pz-np.float32(z0)
+                for c in range(3):
+                    o000=outer[c,z0,y0,x0]*outer_scale;o001=outer[c,z0,y0,x1]*outer_scale
+                    o010=outer[c,z0,y1,x0]*outer_scale;o011=outer[c,z0,y1,x1]*outer_scale
+                    o100=outer[c,z1,y0,x0]*outer_scale;o101=outer[c,z1,y0,x1]*outer_scale
+                    o110=outer[c,z1,y1,x0]*outer_scale;o111=outer[c,z1,y1,x1]*outer_scale
+                    a=o000+(o001-o000)*dx
+                    b=o010+(o011-o010)*dx
+                    low=o100+(o101-o100)*dx
+                    high=o110+(o111-o110)*dx
+                    lo,hi=a+(b-a)*dy,low+(high-low)*dy
+                    value=lo+(hi-lo)*dz
+                    output[c,z,y,x]=inner[c,z,y,x]+value
+            else:
+                for c in range(3):output[c,z,y,x]=inner[c,z,y,x]+ZERO
+    return output
+
+
 @njit(cache=True,fastmath=False)
 def inverse_step32(inverse,residual,norms,maximum,epsilon,enforce_boundary):
     _,nz,ny,nx=inverse.shape

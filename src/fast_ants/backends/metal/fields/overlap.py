@@ -22,9 +22,10 @@ def _enqueue_controls(ctx, pending):
     if not 1<=len(pending)<=2:
         raise ValueError('Paired inverse controls need one or two active sides')
     inputs={};metadata=[];branches=[]
-    for index,(_,_,norms,partial) in enumerate(pending):
+    for index,(_,residual,norms,partial) in enumerate(pending):
         inputs['partial'+str(index)]=partial
-        metadata.extend((norms.size,partial.shape[0]))
+        count=residual.size//3 if norms is None else norms.size
+        metadata.extend((count,partial.shape[0]))
         branches.append(('if' if index==0 else 'else if')+'(side=='+str(index)+'''u){
           count=meta['''+str(2*index)+'''];
           for(uint b=t;b<meta['''+str(2*index+1)+'''];b+=256u){
@@ -50,9 +51,29 @@ def _enqueue_controls(ctx, pending):
                     [(len(pending),2)],len(pending)*TILE)
 
 
-def _device_inverse_step(ctx,current,residual,norms,controls,index,epsilon,enforce_boundary):
+def _device_inverse_step(ctx,current,residual,norms,controls,index,epsilon,enforce_boundary,spacing=None):
     """The original update expression, consuming its maximum on the GPU."""
     _,nz,ny,nx=current.shape
+    tg3d=(min(nx,16),min(ny,4),min(nz,4))
+    if norms is None:
+        return ctx.call('inverse_step_device_max32_nonorm','''
+          uint3 p3=thread_position_in_grid;
+          int3 n=int3(meta[0],meta[1],meta[2]);
+          if(int(p3.x)>=n.x||int(p3.y)>=n.y||int(p3.z)>=n.z)return;
+          int3 p=int3(p3);uint N=meta[0]*meta[1]*meta[2],i=idx(p.x,p.y,p.z,n);
+          float r0=residual[i],r1=residual[N+i],r2=residual[2u*N+i];
+          float s0=r0/spacing[0],s1=r1/spacing[1],s2=r2/spacing[2];
+          float norm=metal::sqrt(s0*s0+s1*s1+s2*s2);
+          float maximum=controls[2u*meta[4]+1u],eps=params[0];
+          float factor=norm>eps*maximum?eps*maximum/norm:1.0f;
+          bool is_edge=meta[3]&&edge(p,n);
+          out0[i]=is_edge?0.0f:(current[i]-r0*factor*eps);
+          out0[N+i]=is_edge?0.0f:(current[N+i]-r1*factor*eps);
+          out0[2u*N+i]=is_edge?0.0f:(current[2u*N+i]-r2*factor*eps);''',
+          {'current':current,'residual':residual,'controls':controls,
+           'spacing':ctx.upload(spacing),'params':ctx.upload([epsilon]),
+           'meta':ctx.meta(nx,ny,nz,int(enforce_boundary),index)},
+          [current.shape],nx*ny*nz,grid=(nx,ny,nz),threadgroup=tg3d)
     return ctx.call('inverse_step_device_max32','''
       uint i=thread_position_in_grid.x,N=meta[0]*meta[1]*meta[2];
       int3 n=int3(meta[0],meta[1],meta[2]),p=xyz(i,n);
@@ -109,18 +130,20 @@ def invert_pair(ops, fields, initials=(None,None), *, max_iterations=20,
     active=[max_iterations>0,max_iterations>0]
     mean_limit,max_limit=float(mean_tolerance),float(max_tolerance)
     tiny=np.finfo(np.float32).tiny;eps=np.finfo(np.float32).eps
+    store_norms='fused_inverse_residual_step' not in ctx.optimizations
     while any(active):
         pending=[]
         for side in range(2):
             if active[side]:
-                residual,norms,partial=residual_tiles(ctx,fields[side],current[side])
+                residual,norms,partial=residual_tiles(ctx,fields[side],current[side],store_norms=store_norms)
                 pending.append((side,residual,norms,partial))
         device_controls=_enqueue_controls(ctx,pending)
         queued=[]
         for index,(side,residual,norms,_) in enumerate(pending):
             epsilon=np.float32(.75 if not histories[side] else .5)
             queued.append(_device_inverse_step(ctx,current[side].data,residual,norms,
-                device_controls,index,epsilon,enforce_boundary))
+                device_controls,index,epsilon,enforce_boundary,
+                spacing=None if store_norms else fields[side].grid.spacing_xyz))
         # Each next field depends on this round's controls. Submitting these
         # graphs first avoids leaving the updates out of a controls-only eval.
         _submit(ctx,*queued,device_controls)
@@ -130,6 +153,11 @@ def invert_pair(ops, fields, initials=(None,None), *, max_iterations=20,
             queued_maximum=maximum
             scale=max(mean,mean_limit,tiny)
             if abs(mean-mean_limit)<=32*eps*scale:
+                if norms is None:
+                    norms=ctx.call('norms','''uint i=thread_position_in_grid.x,N=meta[0];float sum=0;
+                      for(int c=0;c<3;c++){float v=field[c*N+i]/spacing[c];sum+=v*v;}out0[i]=metal::sqrt(sum);''',
+                      {'field':residual,'spacing':ctx.upload(fields[side].grid.spacing_xyz),'meta':ctx.meta(residual.size//3)},
+                      [residual.shape[1:]],residual.size//3)
                 guarded=ctx.control(dense._serial_norms(ctx,norms,'norm_reduce_serial_guard'),
                                     'inverse_norms_guard',2)
                 mean,maximum=(float(value) for value in guarded)
@@ -144,6 +172,11 @@ def invert_pair(ops, fields, initials=(None,None), *, max_iterations=20,
             if maximum!=queued_maximum:
                 # Keep the original guarded update maximum if the mean guard
                 # changes it. A prequeued array has no in-place side effects.
+                if norms is None:
+                    norms=ctx.call('norms','''uint i=thread_position_in_grid.x,N=meta[0];float sum=0;
+                      for(int c=0;c<3;c++){float v=field[c*N+i]/spacing[c];sum+=v*v;}out0[i]=metal::sqrt(sum);''',
+                      {'field':residual,'spacing':ctx.upload(fields[side].grid.spacing_xyz),'meta':ctx.meta(residual.size//3)},
+                      [residual.shape[1:]],residual.size//3)
                 data=dense.inverse_step(ctx,current[side].data,residual,norms,
                                         maximum,epsilon,enforce_boundary)
                 _submit(ctx,data)
@@ -163,9 +196,12 @@ def invert_pair(ops, fields, initials=(None,None), *, max_iterations=20,
     if _evaluate_final_residual:
         pending=[]
         for side in range(2):
-            residual,norms,partial=residual_tiles(ctx,fields[side],current[side])
-            pending.append((side,residual,norms,partial))
-        values=ctx.control(_enqueue_controls(ctx,pending),'inverse_pair_final_norms',4)
+            residual,norms,partial=residual_tiles(ctx,fields[side],current[side],store_norms=False)
+            pending.append((side,residual,fields[side].grid.shape_zyx,partial))
+        # _enqueue_controls reads norms.size; pass a lightweight shape carrier when norms is None.
+        class _SizeCarrier:
+            def __init__(self, shape): self.size = int(np.prod(shape))
+        values=ctx.control(_enqueue_controls(ctx,[(s,r,_SizeCarrier(sh),p) for s,r,sh,p in pending]),'inverse_pair_final_norms',4)
         final=[{'mean_spacing_scaled_norm':float(values[side,0]),
                 'max_spacing_scaled_norm':float(values[side,1])} for side in range(2)]
     else:

@@ -39,6 +39,12 @@ class MattesMetric32:
         self.fixed,self.moving,self.bins=fixed,moving,bins
         self.control_evaluations=0;self.control_derivative_evaluations=0;self.control_bytes=0
         self.grid=fixed.grid if virtual_grid is None else virtual_grid
+        self._base_grid=self.grid
+        self._mov_inv=self.moving.grid.lps_to_index[:3,:3]
+        self._mov_origin=self.moving.grid.origin
+        self._grid_index_to_lps=self.grid.index_to_lps[:3,:3]
+        self._center_vox=np.floor((np.asarray(self.grid.shape_xyz)-1)*.5)
+        self._center_phys=self.grid.index_to_physical(self._center_vox)
         self.moving_mask=moving_mask
         self.points_are_integer=points_lps is None
         # Saved sparse points are input data; the import conversion is explicit.
@@ -59,20 +65,29 @@ class MattesMetric32:
             self.fixed_range=(nearest[inside].min(),nearest[inside].max())
         self.fixed_bins=fixed_bins32(self.fixed_values,bins,
                                     np.float32(self.fixed_range[0]),np.float32(self.fixed_range[1]))
+        self._fixed_bins_fast=self.fixed_bins.astype(np.uint8) if bins<=255 else self.fixed_bins
         self._derivative_workspace=None
         self._value_workspace=None
         self._zero_gradient_support=None
+        self._dense_shape=(self.grid.shape_zyx if (points_lps is None and fixed_mask is None
+                           and len(self.indices)==int(np.prod(self.grid.shape_zyx))) else None)
         self.derivative_workspace_bytes=0
-        self._gradient_geometry=(array32(self.moving.grid.lps_to_index[:3,:3]@
+        self._gradient_geometry=(array32(self._mov_inv@
             np.diag(self.moving.grid.spacing_xyz*.5)),array32(self.moving.grid.spacing_xyz))
-        self._local_derivative_linear=array32(self.grid.index_to_lps[:3,:3])
+        self._local_derivative_linear=array32(self._grid_index_to_lps)
         self._local_derivative_center=array32((np.asarray(self.grid.shape_xyz)-1)*.5)
 
     def mapping_parameters(self,image,transform):
-        inverse=image.grid.lps_to_index[:3,:3]
-        linear=inverse@transform.matrix[:3,:3]@self.grid.index_to_lps[:3,:3]
-        center=np.floor((np.asarray(self.grid.shape_xyz)-1)*.5)
-        offset=inverse@(transform.map_points(self.grid.index_to_physical(center))-image.grid.origin)
+        if image is self.moving and self.grid is self._base_grid:
+            inverse,origin,center,center_phys,grid_lps=(
+                self._mov_inv,self._mov_origin,self._center_vox,self._center_phys,self._grid_index_to_lps)
+        else:
+            inverse=image.grid.lps_to_index[:3,:3];origin=image.grid.origin
+            grid_lps=self.grid.index_to_lps[:3,:3]
+            center=np.floor((np.asarray(self.grid.shape_xyz)-1)*.5)
+            center_phys=self.grid.index_to_physical(center)
+        linear=inverse@transform.matrix[:3,:3]@grid_lps
+        offset=inverse@(transform.map_points(center_phys)-origin)
         integer_linear=np.rint(linear).astype(np.int32);integer_offset=np.rint(offset).astype(np.int32)
         return integer_linear,array32(linear-integer_linear),integer_offset,array32(offset-integer_offset),array32(center)
 
@@ -101,6 +116,28 @@ class MattesMetric32:
         if not values.size:raise NoValidSamplesError("Mask has no image samples")
         return values.min(),values.max()
 
+    def _get_zero_support(self):
+        zero_support=self._zero_gradient_support
+        if zero_support is False:
+            return None
+        if zero_support is not None:
+            return zero_support
+        if (len(self.indices)>=262144
+                and np.isfinite(self._gradient_geometry[0]).all()
+                and np.all(np.abs(self._gradient_geometry[0])<=1)):
+            if float(np.count_nonzero(self.moving.data==np.float32(0)))/self.moving.data.size<0.20:
+                self._zero_gradient_support=False
+                return None
+            from fast_ants.backends.cpu.fp32.metrics.background import zero_support32
+            zero_support=zero_support32(self.moving.data)
+            if float(np.count_nonzero(zero_support))/zero_support.size<0.10:
+                self._zero_gradient_support=False
+                return None
+            self._zero_gradient_support=zero_support
+            return zero_support
+        self._zero_gradient_support=False
+        return None
+
     def evaluate(self,model,parameters,derivative=True):
         transform=model.transform(parameters)
         if not derivative and self.moving_mask is None:
@@ -108,10 +145,12 @@ class MattesMetric32:
             if workspace is None or (workspace.count,workspace.bins)!=(len(self.indices),self.bins):
                 workspace=ValueWorkspace32(len(self.indices),self.bins)
                 self._value_workspace=workspace
+            zero_support=self._get_zero_support()
             hist,counts,count,geometric=value_histogram32(require32(self.moving.data),self.indices,
-                self.fixed_bins,self.mapping_parameters(self.moving,transform),self.bins,
+                self._fixed_bins_fast,self.mapping_parameters(self.moving,transform),self.bins,
                 self.moving_range,self.bin_width_control,self.bin_normalized_min,
-                points_are_integer=self.points_are_integer,workspace=workspace)
+                points_are_integer=self.points_are_integer,workspace=workspace,
+                zero_support=zero_support,dense_shape=self._dense_shape)
             if not geometric:raise NoValidSamplesError("All FP32 samples map outside moving")
             return self._finish(hist,counts,np.empty((self.bins,self.bins,0),np.float32),count,False)
         if derivative and self.moving_mask is None:
@@ -125,20 +164,15 @@ class MattesMetric32:
                     self._derivative_workspace=workspace
                     self.derivative_workspace_bytes=sum(a.nbytes for a in vars(workspace).values()
                                                         if isinstance(a,np.ndarray))
-                zero_support=self._zero_gradient_support
-                if (zero_support is None and len(self.indices)>=1048576
-                        and np.isfinite(self._gradient_geometry[0]).all()
-                        and np.all(np.abs(self._gradient_geometry[0])<=1)):
-                    from fast_ants.backends.cpu.fp32.metrics.background import zero_support32
-                    zero_support=zero_support32(self.moving.data)
-                    self._zero_gradient_support=zero_support
+                zero_support=self._get_zero_support()
                 hist,counts,pdf,count,geometric,bad=derivative_histogram32(
-                    require32(self.moving.data),self.indices,self.fixed_bins,
+                    require32(self.moving.data),self.indices,self._fixed_bins_fast,
                     self.mapping_parameters(self.moving,transform),self.bins,self.moving_range,
                     self.bin_width_control,self.bin_normalized_min,self._gradient_geometry,
                     (self._local_derivative_linear,array32(self.grid.center-model.center),
                      self._local_derivative_center),array32(linear),array32(translation),
-                    points_are_integer=self.points_are_integer,workspace=workspace,zero_support=zero_support)
+                    points_are_integer=self.points_are_integer,workspace=workspace,
+                    zero_support=zero_support,dense_shape=self._dense_shape)
                 if not geometric:raise NoValidSamplesError("All FP32 samples map outside moving")
                 if bad:raise ValueError('Intensity derivatives must be finite')
                 # Finalization copies both raw PDFs. Borrowed workspace arrays

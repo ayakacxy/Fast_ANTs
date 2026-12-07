@@ -48,19 +48,20 @@ def invert_pair(ops,fields,initials=(None,None),*,max_iterations=20,mean_toleran
         for side in range(2):
             if active[side]:
                 field=fields[side]
-                residual,norms=kernels.residual_arrays(ctx,field.data,current[side].data,
+                residual,blocks_meta=kernels.residual_tiles_nonorm(ctx,field.data,current[side].data,
                     field.grid.lps_to_index[:3,:3],field.grid.spacing_xyz)
-                pending.append((side,residual,norms))
-        device_controls=_controls(ctx,pending)
+                pending.append((side,residual,blocks_meta))
+        device_controls=reductions.nonorm_pair_merge(ctx,[item[2] for item in pending])
         queued=[]
-        for index,(side,residual,norms) in enumerate(pending):
+        for index,(side,residual,_) in enumerate(pending):
             epsilon=np.float32(.75 if not histories[side] else .5)
-            queued.append(kernels.inverse_step_device(ctx,current[side].data,residual,norms,
-                device_controls,index,epsilon,enforce_boundary))
+            queued.append(kernels.inverse_step_device_nonorm(ctx,current[side].data,residual,
+                fields[side].grid.spacing_xyz,device_controls,index,epsilon,enforce_boundary))
         controls=ctx.control(device_controls,'inverse_pair_norms',4)
-        for index,(side,residual,norms) in enumerate(pending):
+        for index,(side,residual,_) in enumerate(pending):
             queued_maximum=float(controls[index,1])
-            mean,maximum=kernels.guarded_norms(ctx,norms,*controls[index],mean_limit)
+            mean,maximum=kernels.guarded_norms_nonorm(
+                ctx,residual,fields[side].grid.spacing_xyz,*controls[index],mean_limit)
             mean_control,max_control=mean,maximum
             guard_mean=bool(abs(mean-mean_limit)<=8*eps*max(mean,mean_limit,tiny))
             guard_max=bool(abs(maximum-max_limit)<=8*eps*max(maximum,max_limit,tiny))
@@ -68,8 +69,8 @@ def invert_pair(ops,fields,initials=(None,None),*,max_iterations=20,mean_toleran
             iteration=len(histories[side]);epsilon=np.float32(.75 if iteration==0 else .5)
             data=queued[index]
             if maximum!=queued_maximum:
-                data=kernels.inverse_step(ctx,current[side].data,residual,norms,
-                    maximum,epsilon,enforce_boundary)
+                data=kernels.inverse_step_nonorm(ctx,current[side].data,residual,
+                    fields[side].grid.spacing_xyz,maximum,epsilon,enforce_boundary)
             current[side]=CUDAField(data,fields[side].grid)
             histories[side].append({'iteration':iteration+1,'mean_scaled_error_before_update':mean,
                 'max_scaled_error_before_update':maximum,'epsilon':float(epsilon),
@@ -84,13 +85,14 @@ def invert_pair(ops,fields,initials=(None,None),*,max_iterations=20,mean_toleran
     if _evaluate_final_residual:
         pending=[]
         for side,field in enumerate(fields):
-            residual,norms=kernels.residual_arrays(ctx,field.data,current[side].data,
+            residual,blocks_meta=kernels.residual_tiles_nonorm(ctx,field.data,current[side].data,
                 field.grid.lps_to_index[:3,:3],field.grid.spacing_xyz)
-            pending.append((side,residual,norms))
-        controls=ctx.control(_controls(ctx,pending),'inverse_pair_final_norms',4)
+            pending.append((side,residual,blocks_meta))
+        controls=ctx.control(reductions.nonorm_pair_merge(ctx,[item[2] for item in pending]),'inverse_pair_final_norms',4)
         final=[]
-        for index,(_,_,norms) in enumerate(pending):
-            mean,maximum=kernels.guarded_norms(ctx,norms,*controls[index])
+        for index,(side,residual,_) in enumerate(pending):
+            mean,maximum=kernels.guarded_norms_nonorm(
+                ctx,residual,fields[side].grid.spacing_xyz,*controls[index])
             final.append({'mean_spacing_scaled_norm':mean,'max_spacing_scaled_norm':maximum})
     else:final=[{'evaluated':False},{'evaluated':False}]
     return tuple(InversionResult(current[side],histories[side],reasons[side],final[side]) for side in range(2))

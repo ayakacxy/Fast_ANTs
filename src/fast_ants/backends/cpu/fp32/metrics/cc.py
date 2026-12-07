@@ -50,16 +50,17 @@ def neighborhood_cc32(fixed,moving,radius=2,*,valid=None):
     return CCEvaluation(float(value),DisplacementField(update,fixed.grid),int(count))
 
 
-def neighborhood_cc_pair32(fixed,moving,radius=2,*,valid=None):
+def neighborhood_cc_pair32(fixed,moving,radius=2,*,valid=None,out_forward=None,out_reverse=None):
     """Both SyN directions from one centered neighborhood-statistics pass."""
     require32(fixed.data);require32(moving.data)
     if not fixed.grid.same_geometry(moving.grid):raise ValueError("CC images must occupy the same grid")
     if not isinstance(radius,int) or radius<0:raise ValueError("FP32 CC radius must be a nonnegative integer")
     shift=fixed.grid.lps_to_index[:3,:3]@np.diag(fixed.grid.spacing_xyz*.5)
     if valid is None and fixed.data.flags.c_contiguous and moving.data.flags.c_contiguous:
-        from fast_ants.backends.cpu.fp32.metrics.cc_simd import cc_unmasked_gradient32
-        value,count,forward,reverse=cc_unmasked_gradient32(fixed.data,moving.data,
-            radius,array32(shift),array32(fixed.grid.spacing_xyz))
+        from fast_ants.backends.cpu.fp32.metrics.cc_separable import cc_separable_gradient32
+        value,count,forward,reverse=cc_separable_gradient32(fixed.data,moving.data,
+            radius,array32(shift),array32(fixed.grid.spacing_xyz),
+            out_forward=out_forward,out_reverse=out_reverse)
     else:
         valid=np.ones(fixed.grid.shape_zyx,bool) if valid is None else np.asarray(valid)
         if valid.shape!=fixed.grid.shape_zyx or valid.dtype!=np.bool_:raise ValueError("CC validity must be Boolean on the common grid")

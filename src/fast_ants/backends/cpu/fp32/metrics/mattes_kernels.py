@@ -163,6 +163,33 @@ def moments32(data):
 
 
 @njit(cache=True,fastmath=False,parallel=True)
+def moments32_parallel(data):
+    """Parallel per-slice compensated FP32 intensity moments with ordered merge."""
+    nz,ny,nx=data.shape
+    cx=np.float32(nx-1)*HALF;cy=np.float32(ny-1)*HALF;cz=np.float32(nz-1)*HALF
+    partial=np.zeros((nz,4),np.float32)
+    for task in prange(nz):
+        z=np.int64(task)
+        dz=np.float32(z)-cz
+        t0=t1=t2=t3=ZERO
+        c0=c1=c2=c3=ZERO
+        for y in range(ny):
+            dy=np.float32(y)-cy
+            for x in range(nx):
+                value=data[z,y,x]
+                t0,c0=add32(t0,c0,value)
+                t1,c1=add32(t1,c1,value*(np.float32(x)-cx))
+                t2,c2=add32(t2,c2,value*dy)
+                t3,c3=add32(t3,c3,value*dz)
+        partial[z,0]=t0;partial[z,1]=t1;partial[z,2]=t2;partial[z,3]=t3
+    totals=np.zeros(4,np.float32);corrections=np.zeros(4,np.float32)
+    for z in range(nz):
+        for c in range(4):
+            totals[c],corrections[c]=add32(totals[c],corrections[c],partial[z,c])
+    return totals
+
+
+@njit(cache=True,fastmath=False,parallel=True)
 def centered_affine_indices32(points,linear,offset,center):
     output=np.empty(points.shape,np.float32)
     for n in prange(points.shape[0]):
@@ -292,10 +319,24 @@ def _local_at32(data,bx,by,bz,x,y,z,anchor):
 @njit(cache=True,fastmath=False,inline='always')
 def _interpolate_axes32(data,x0,x1,y0,y1,z0,z1,dx,dy,dz,anchor):
     """Interpolate already checked axes without repeating floors and clipping."""
-    a=fma32(data[z0,y0,x1]-data[z0,y0,x0],dx,data[z0,y0,x0]-anchor)
-    b=fma32(data[z0,y1,x1]-data[z0,y1,x0],dx,data[z0,y1,x0]-anchor)
-    c=fma32(data[z1,y0,x1]-data[z1,y0,x0],dx,data[z1,y0,x0]-anchor)
-    d=fma32(data[z1,y1,x1]-data[z1,y1,x0],dx,data[z1,y1,x0]-anchor)
+    c000=data[z0,y0,x0];c010=data[z0,y1,x0];c001=data[z1,y0,x0];c011=data[z1,y1,x0]
+    a=fma32(data[z0,y0,x1]-c000,dx,c000-anchor)
+    b=fma32(data[z0,y1,x1]-c010,dx,c010-anchor)
+    c=fma32(data[z1,y0,x1]-c001,dx,c001-anchor)
+    d=fma32(data[z1,y1,x1]-c011,dx,c011-anchor)
+    lo=fma32(b-a,dy,a);hi=fma32(d-c,dy,c)
+    return fma32(hi-lo,dz,lo)
+
+
+@njit(cache=True,fastmath=False,inline='always')
+def _interpolate_interior_noanchor32(data,x0,y0,z0,dx,dy,dz):
+    """Interior trilinear interpolation without anchor subtraction."""
+    x1=x0+1;y1=y0+1;z1=z0+1
+    c000=data[z0,y0,x0];c010=data[z0,y1,x0];c001=data[z1,y0,x0];c011=data[z1,y1,x0]
+    a=fma32(data[z0,y0,x1]-c000,dx,c000)
+    b=fma32(data[z0,y1,x1]-c010,dx,c010)
+    c=fma32(data[z1,y0,x1]-c001,dx,c001)
+    d=fma32(data[z1,y1,x1]-c011,dx,c011)
     lo=fma32(b-a,dy,a);hi=fma32(d-c,dy,c)
     return fma32(hi-lo,dz,lo)
 

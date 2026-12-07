@@ -8,6 +8,10 @@ import numpy as np
 from fast_ants.backends.cpu.common.geometry import grid_points
 from fast_ants.backends.cpu.fp64.metrics.linear_fused import evaluate_linear_mattes
 from fast_ants.backends.cpu.fp64.metrics.linear_fused import fixed_bin_order
+from fast_ants.backends.cpu.fp64.metrics.linear_fused import fixed_bins64
+from fast_ants.backends.cpu.fp64.metrics.linear_fused import stream_evaluate_linear_mattes64
+from fast_ants.backends.cpu.fp64.metrics.linear_fused import zero_support64
+from fast_ants.backends.cpu.fp64.metrics.linear_fused import MattesWorkspace64
 from fast_ants.backends.cpu.fp64.metrics.mattes_kernels import mattes_samples
 from fast_ants.backends.cpu.fp64.metrics.mattes_kernels import mean_squares_samples
 from fast_ants.backends.cpu.common.reductions import minmax
@@ -83,6 +87,11 @@ class MattesMetric:
         if not len(self.fixed_values):
             raise NoValidSamplesError("No fixed samples in metric domain")
         self._fused_fixed_order = None
+        self._fused_fixed_bins = None
+        self._fused_workspace = None
+        self._fused_zero_support = None
+        self._fused_dense_shape = None
+        self._fused_dense_affine = None
         self._fused_cache_state = None
         # Only the established built-in linear models use this path. Keep
         # masks/custom models and invalid-range error handling on the existing
@@ -94,6 +103,11 @@ class MattesMetric:
                 np.isfinite(self.fixed_range).all() and np.isfinite(self.moving_range).all() and
                 self.fixed_range[1] > self.fixed_range[0] and self.moving_range[1] > self.moving_range[0]):
             self._fused_fixed_order = fixed_bin_order(self.fixed_values, int(bins), *self.fixed_range)
+            self._fused_fixed_bins = fixed_bins64(self.fixed_values, int(bins), *self.fixed_range)
+            if (points_lps is None and fixed_mask is None and
+                    len(self.points) == int(np.prod(self.virtual_grid.shape_zyx))):
+                self._fused_dense_shape = self.virtual_grid.shape_zyx
+                self._fused_dense_affine = self.virtual_grid.index_to_lps
             self._fused_cache_state = (
                 self.points, (self.points.shape, self.points.dtype, self.points.strides),
                 self.fixed_values, (self.fixed_values.shape, self.fixed_values.dtype, self.fixed_values.strides),
@@ -101,6 +115,25 @@ class MattesMetric:
         self._fused_origin = moving.grid.origin
         self._fused_inverse_linear = moving.grid.lps_to_index[:3, :3]
         self._fused_spacing = moving.grid.spacing_xyz
+
+    def _get_zero_support(self):
+        if self._fused_zero_support is False:
+            return None
+        if self._fused_zero_support is not None:
+            return self._fused_zero_support
+        if len(self.points) < 1048576:
+            self._fused_zero_support = False
+            return None
+        shift = self._fused_inverse_linear @ np.diag(0.5 * self._fused_spacing)
+        if not np.isfinite(shift).all() or np.any(np.abs(shift) > 1.0):
+            self._fused_zero_support = False
+            return None
+        moving_arr = np.asarray(self.moving.data, dtype=np.float64)
+        if float(np.count_nonzero(moving_arr == 0.0)) / moving_arr.size < 0.15:
+            self._fused_zero_support = False
+            return None
+        self._fused_zero_support = zero_support64(moving_arr)
+        return self._fused_zero_support
 
     def _fused_cache_matches(self):
         """Check constant-size metadata before entering unchecked JIT indexing."""
@@ -135,14 +168,20 @@ class MattesMetric:
 
     def evaluate(self, model, parameters, derivative=True):
         transform = model.transform(parameters)
-        if (self._fused_fixed_order is not None and type(model) in (LinearModel, ComposedLinearModel) and
+        if (self._fused_fixed_bins is not None and type(model) in (LinearModel, ComposedLinearModel) and
                 self._fused_cache_matches()):
             linear_derivatives, translation_derivatives = model.derivatives(parameters) if derivative else (None, None)
-            result, geometric_count = evaluate_linear_mattes(
+            if self._fused_workspace is None:
+                self._fused_workspace = MattesWorkspace64(len(self.fixed_values), int(self.bins))
+            result, geometric_count = stream_evaluate_linear_mattes64(
                 np.asarray(self.moving.data, dtype=np.float64), self.points, transform,
                 self._fused_origin, self._fused_inverse_linear, self._fused_spacing,
-                self.fixed_values, *self._fused_fixed_order, int(self.bins), self.moving_range,
-                model.center if derivative else None, linear_derivatives, translation_derivatives)
+                self.fixed_values, self._fused_fixed_bins, int(self.bins), self.moving_range,
+                dense_shape=self._fused_dense_shape, dense_affine=self._fused_dense_affine,
+                zero_support=self._get_zero_support(), workspace=self._fused_workspace,
+                fixed_values_finite=True,
+                derivative_center=model.center if derivative else None,
+                linear_derivatives=linear_derivatives, translation_derivatives=translation_derivatives)
             if geometric_count == 0:
                 raise NoValidSamplesError("All samples map outside moving image")
             value, descent, joint, fixed_pdf, moving_pdf, pdf_derivative, valid = result

@@ -27,9 +27,13 @@ def linear_value(data, x, y, z):
     nz, ny, nx = data.shape
     # The caller checks the half-voxel support. At image edges ITK extends the
     # nearest pixel, rather than mixing a zero-valued outside neighbour.
-    x, y, z = min(max(x, 0.0), nx - 1), min(max(y, 0.0), ny - 1), min(max(z, 0.0), nz - 1)
-    x0, y0, z0 = int(math.floor(x)), int(math.floor(y)), int(math.floor(z))
-    x1, y1, z1 = min(x0 + 1, nx - 1), min(y0 + 1, ny - 1), min(z0 + 1, nz - 1)
+    if 0.0 <= x < nx - 1 and 0.0 <= y < ny - 1 and 0.0 <= z < nz - 1:
+        x0, y0, z0 = int(x), int(y), int(z)
+        x1, y1, z1 = x0 + 1, y0 + 1, z0 + 1
+    else:
+        x, y, z = min(max(x, 0.0), nx - 1), min(max(y, 0.0), ny - 1), min(max(z, 0.0), nz - 1)
+        x0, y0, z0 = int(math.floor(x)), int(math.floor(y)), int(math.floor(z))
+        x1, y1, z1 = min(x0 + 1, nx - 1), min(y0 + 1, ny - 1), min(z0 + 1, nz - 1)
     dx, dy, dz = x - x0, y - y0, z - z0
     a = data[z0, y0, x0] + (data[z0, y0, x1] - data[z0, y0, x0]) * dx
     b = data[z0, y1, x0] + (data[z0, y1, x1] - data[z0, y1, x0]) * dx

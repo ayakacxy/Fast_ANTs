@@ -9,8 +9,9 @@ from pathlib import Path
 import time
 import numpy as np
 
-from fast_ants.backends.cpu.fp64.fields import inverse_consistency
-from fast_ants.backends.cpu.fp64.fields import jacobian_determinant
+from fast_ants.quality.output_kernels import output_quality
+from fast_ants.pipeline.preprocessing import PreparationCache
+from fast_ants.backends.cpu.fp64.filtering import smooth_image
 from fast_ants.backends.cpu.fp64.fields import resample_field
 from fast_ants.core.types import RegistrationResult
 from fast_ants.core.config import LinearStage
@@ -49,19 +50,23 @@ def register(fixed,moving,*,linear_stages=None,syn_stage=None,initial_transform=
     if out is not None:
         out.mkdir(parents=True,exist_ok=True)
     history=[]; started=time.perf_counter()
+    normalized_fixed,normalized_moving=preprocess_image(fixed),preprocess_image(moving)
+    preparation=PreparationCache(512*1024**2)
+    smooth=lambda img,s,u:preparation.smooth(smooth_image,img,s,u)
     if initial_transform is None:
         linear_result=register_linear(fixed,moving,stages,initialization_feature,seed,fixed_mask,moving_mask,
-                                      None if out is None else out/'linear')
+                                      None if out is None else out/'linear',
+                                      _normalized=(normalized_fixed,normalized_moving),
+                                      _preparation=preparation,_warp_output=False)
         linear=linear_result.fixed_to_moving
         history.extend(linear_result.history)
     else:
         linear=initial_transform
     linear_seconds=time.perf_counter()-started
-    normalized_fixed,normalized_moving=preprocess_image(fixed),preprocess_image(moving)
     state=None
     for level,(iterations,shrink,sigma) in enumerate(zip(stage.iterations,stage.shrink_factors,stage.smoothing_sigmas)):
         level_started=time.perf_counter()
-        images=prepare_level(normalized_fixed,normalized_moving,shrink,sigma,stage.smoothing_units)
+        images=prepare_level(normalized_fixed,normalized_moving,shrink,sigma,stage.smoothing_units,_smooth=smooth)
         state=SyNState.identity(images.virtual_grid) if state is None else state.adapt(images.virtual_grid)
         workspace=_SyNWorkspace(images.virtual_grid) if callback is None else None
         convergence=WindowConvergence(stage.convergence_window)
@@ -90,13 +95,11 @@ def register(fixed,moving,*,linear_stages=None,syn_stage=None,initial_transform=
     fixed_to_moving=CompositeTransform((forward,linear))
     moving_to_fixed=CompositeTransform((linear.inverse(),inverse))
     warped=apply_image(moving,fixed,fixed_to_moving)
-    jacobian=jacobian_determinant(forward)
-    quality={'nonlinear_inverse_consistency':inverse_consistency(forward,inverse),
-             'minimum_nonlinear_jacobian':float(jacobian.min()),'nonpositive_jacobian_points':int((jacobian<=0).sum()),
-             'linear_seconds_diagnostic_not_benchmark':linear_seconds,
-             'total_seconds_diagnostic_not_benchmark':time.perf_counter()-started,
-             'peak_retained_state_field_bytes':int(sum(f.data.nbytes for f in state.fields().values())),
-             'memory_scope':'retained four fields only; not peak process RSS'}
+    quality=output_quality(forward,inverse)
+    quality.update({'linear_seconds_diagnostic_not_benchmark':linear_seconds,
+                    'total_seconds_diagnostic_not_benchmark':time.perf_counter()-started,
+                    'peak_retained_state_field_bytes':int(sum(f.data.nbytes for f in state.fields().values())),
+                    'memory_scope':'retained four fields only; not peak process RSS'})
     configuration={'precision':'CPU FP64 reference (ITK float intermediate image smoothing retained)',
                    'linear_stages':[asdict(s) for s in stages] if initial_transform is None else [],
                    'initial_transform_supplied':initial_transform is not None,'syn_stage':asdict(stage),

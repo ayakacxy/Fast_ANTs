@@ -13,7 +13,9 @@ from fast_ants.backends.cpu.fp64.field_kernels import _inversion_residual
 from fast_ants.backends.cpu.fp64.field_kernels import _inversion_update
 from fast_ants.backends.cpu.fp64.field_kernels import _inversion_residual_into
 from fast_ants.backends.cpu.fp64.field_kernels import _inversion_update_into
+from fast_ants.backends.cpu.fp64.field_kernels import _inversion_update_nonorm_into
 from fast_ants.backends.cpu.fp64.field_kernels import compose_arrays_into
+from fast_ants.backends.cpu.fp64.field_kernels import scaled_compose_arrays_into
 from fast_ants.backends.cpu.fp64.field_kernels import multiply_field_inplace
 from fast_ants.backends.cpu.fp64.field_kernels import pack_field_into
 from fast_ants.backends.cpu.fp64.local_fields import inversion_residual_into as _local_inversion_residual_into
@@ -49,6 +51,22 @@ def compose_fields(outer, inner, *, return_valid=False, arithmetic="itk", _outpu
     return (field, valid) if return_valid else field
 
 
+def scaled_compose_fields(outer, outer_scale, inner, *, arithmetic="itk", _output=None, _valid=None):
+    """Compose ``(outer_scale * outer) o inner`` without scaling outer into DRAM."""
+    if arithmetic not in ("itk", "local"):
+        raise ValueError("Composition arithmetic must be itk or local")
+    output = np.empty(inner.data.shape, dtype=np.float64) if _output is None else _output
+    valid = np.empty(inner.grid.shape_zyx, dtype=np.bool_) if _valid is None else _valid
+    values, valid = scaled_compose_arrays_into(
+        np.asarray(outer.data, dtype=np.float64), float(outer_scale),
+        np.asarray(inner.data, dtype=np.float64),
+        inner.grid.index_to_lps[:3, :3], inner.grid.origin, outer.grid.origin,
+        np.ascontiguousarray(outer.grid.lps_to_index[:3, :3]), arithmetic == "itk",
+        output, valid, inner.data.size >= 49152 and get_num_threads() > 1,
+    )
+    return DisplacementField(values, inner.grid)
+
+
 def resample_field(field, reference_grid):
     """Resample LPS-mm components; a change of spacing does not scale vectors."""
     return compose_fields(field, zero_field(reference_grid), arithmetic="local")
@@ -75,7 +93,8 @@ class _InversionWorkspace:
 
 
 def invert_field(field, initial=None, *, max_iterations=20, mean_tolerance=.001,
-                 max_tolerance=.1, enforce_boundary=True, arithmetic="local", _workspace=None, _output=None):
+                 max_tolerance=.1, enforce_boundary=True, arithmetic="local",
+                 _workspace=None, _output=None, _evaluate_final_residual=True):
     """Match InvertDisplacementFieldImageFilter, including its AND continuation.
 
     Error norms use LPS components divided by the corresponding image spacing,
@@ -120,20 +139,34 @@ def invert_field(field, initial=None, *, max_iterations=20, mean_tolerance=.001,
     if packed:
         outer=pack_field_into(outer,workspace.packed)
     parallel = inverse.size >= 49152 and get_num_threads() > 1
-    def evaluate_residual(current,store_residual):
-        if arithmetic=="local":
-            return _local_inversion_residual_into(outer,current,inverse_linear,spacing,
-                residual,norms,finite,workspace.partials,store_residual,parallel,packed)
-        return _inversion_residual_into(outer,current,linear,origin,inverse_linear,spacing,
-            residual,norms,finite,store_residual,parallel,packed)
+    def evaluate_residual(current, store_residual, store_norms=True):
+        if arithmetic == "local":
+            return _local_inversion_residual_into(
+                outer, current, inverse_linear, spacing,
+                residual, norms, finite, workspace.partials,
+                store_residual, parallel, packed, store_norms,
+            )
+        return _inversion_residual_into(
+            outer, current, linear, origin, inverse_linear, spacing,
+            residual, norms, finite, store_residual, parallel, packed,
+        )
     history, reason = [], 'max_iterations'
+    use_nonorm = arithmetic == "local"
     for i in range(max_iterations):
-        _, _, mean, maximum, flags = evaluate_residual(inverse,True)
+        _, _, mean, maximum, flags = evaluate_residual(inverse, True, store_norms=not use_nonorm)
         if not flags.all():
             raise ValueError("Displacement field must be finite")
         epsilon = .75 if i == 0 else .5
-        _, flags = _inversion_update_into(inverse, residual, norms, maximum,
-            epsilon, bool(enforce_boundary), owned, finite, parallel)
+        if use_nonorm:
+            _, flags = _inversion_update_nonorm_into(
+                inverse, residual, spacing, maximum,
+                epsilon, bool(enforce_boundary), owned, finite, parallel,
+            )
+        else:
+            _, flags = _inversion_update_into(
+                inverse, residual, norms, maximum,
+                epsilon, bool(enforce_boundary), owned, finite, parallel,
+            )
         inverse = owned
         if not flags.all():
             raise ValueError("Displacement field must be finite")
@@ -143,12 +176,15 @@ def invert_field(field, initial=None, *, max_iterations=20, mean_tolerance=.001,
             reason = 'maximum_error_threshold' if maximum <= max_tolerance else 'mean_error_threshold'
             break
     result = DisplacementField(inverse, field.grid)
-    # The explicit final evaluation needs norms, not a three-component volume.
-    _, _, mean, maximum, flags = evaluate_residual(inverse,False)
-    if not flags.all():
-        raise ValueError("Displacement field must be finite")
-    return InversionResult(result, history, reason,
-                           {'mean_spacing_scaled_norm':float(mean), 'max_spacing_scaled_norm':float(maximum)})
+    if _evaluate_final_residual:
+        # The explicit final evaluation needs norms, not a three-component volume.
+        _, _, mean, maximum, flags = evaluate_residual(inverse, False, store_norms=not use_nonorm)
+        if not flags.all():
+            raise ValueError("Displacement field must be finite")
+        final_residual = {'mean_spacing_scaled_norm':float(mean), 'max_spacing_scaled_norm':float(maximum)}
+    else:
+        final_residual = {'evaluated': False}
+    return InversionResult(result, history, reason, final_residual)
 
 
 def jacobian_determinant(field):

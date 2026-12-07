@@ -25,7 +25,8 @@ class MetalFusedValue32Tests(unittest.TestCase):
         cls.fused, cls.mattes = fused_value32, mattes
         cls.ops_type, cls.context_type = MetalOps, MetalContext
         cls.production_defaults = DEFAULT_OPTIMIZATIONS
-        cls.defaults = tuple(flag for flag in DEFAULT_OPTIMIZATIONS if flag != 'fused_value_sampling')
+        cls.defaults = tuple(flag for flag in DEFAULT_OPTIMIZATIONS
+                             if flag not in ('fused_value_sampling', 'direct_mi_validity'))
         cls.available, cls.mx = AVAILABLE_OPTIMIZATIONS, mx
 
     def compare_primitive(self, data, points, linear, offset, center, bins, bounds):
@@ -212,7 +213,7 @@ class MetalFusedValue32Tests(unittest.TestCase):
                                 self.assertEqual(calls['cubic_tables_derivative'], int(derivative))
                         for key, entry in ctx.transfers.items():
                             if key.startswith('device_to_host:'):
-                                self.assertLessEqual(entry['largest_array_bytes'], 16*16*13*4)
+                                self.assertLessEqual(entry['largest_array_bytes'], (16*16*13+16+1)*4)
 
     def test_nonindexed_fallback_does_not_fuse(self):
         from fast_ants.pipeline.models32 import LinearModel32

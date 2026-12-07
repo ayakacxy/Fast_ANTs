@@ -377,9 +377,17 @@ class MetalMattesMetric:
                           if ('cached_fixed_bins' in self.ctx.optimizations or 'grouped_fixed_bins' in self.ctx.optimizations) else None)
         self.grouped_plan=None
         self._stream_fixed_plan=None
+        self._adaptive_tasks=None
+        self._zero_support=None
+        self._static_constants=None
+        self._is_dense_unmasked=(points_lps is None and fixed_mask is None)
         if 'grouped_fixed_bins' in self.ctx.optimizations:
             from fast_ants.backends.metal.metrics.mattes.histogram import fixed_bin_plan
             self.grouped_plan=fixed_bin_plan(self.ctx,self.cached_bins,bins)
+        if ({'device_mi_control','streamed_mi_fixed_plan','packed_mi_geometry','fast_mi_derivative'} <= self.ctx.optimizations
+                and moving_mask is None and self.grouped_plan is None
+                and self.indices.shape[0]>=16384 and 5<=bins<=32):
+            self._get_adaptive_tasks()
         self.control_evaluations=0;self.control_derivative_evaluations=0;self.control_bytes=0
         # Full PDF details remain the public default. Registration can opt
         # into small lazy device controls, which its optimizer alone consumes.
@@ -426,6 +434,81 @@ class MetalMattesMetric:
             self._stream_fixed_plan=fixed_bin_plan(self.ctx,self.cached_bins,self.bins)
         return self._stream_fixed_plan
 
+    def _get_adaptive_tasks(self):
+        plan=self._get_stream_fixed_plan()
+        if self._adaptive_tasks is None:
+            from fast_ants.backends.metal.metrics.mattes.histogram import adaptive_bin_tasks
+            tile=max(2048,min(8192,(plan.size+511)//512))
+            self._adaptive_tasks=adaptive_bin_tasks(self.ctx,plan,tile=tile)
+        return plan,self._adaptive_tasks
+
+    def _get_zero_support(self):
+        if self._zero_support is False:
+            return None
+        if self._zero_support is not None:
+            return self._zero_support
+        if ('metal_zero_support' not in self.ctx.optimizations
+                or self.indices.shape[0]<1048576):
+            self._zero_support=False
+            return None
+        spacing=np.asarray(self.moving.grid.spacing_xyz,np.float32)
+        shift=np.asarray(self.moving.grid.lps_to_index[:3,:3]@np.diag(self.moving.grid.spacing_xyz*.5),np.float32)
+        if (not np.isfinite(shift).all() or np.any(np.abs(shift)>1)
+                or not np.isfinite(spacing).all() or np.any(spacing<=0)):
+            self._zero_support=False
+            return None
+        zero_fraction=float(self.ctx.control(
+            mx.mean(self.moving.data==np.float32(0.0)).reshape((1,)),
+            'zero_fraction',1)[0])
+        if zero_fraction<0.15:
+            self._zero_support=False
+            return None
+        from fast_ants.backends.metal.metrics.mattes.background import zero_support32
+        self._zero_support=zero_support32(self.ctx,self.moving.data)
+        return self._zero_support
+
+    def _get_static_constants(self,model):
+        key=tuple(np.asarray(model.center,np.float64))
+        if self._static_constants is not None and self._static_constants[0]==key:
+            return self._static_constants[1:]
+        center=np.floor((np.asarray(self.grid.shape_xyz)-1)*.5).astype(np.float32)
+        moving_range=np.asarray(self.moving_range,np.float32)
+        bin_params=float1_bin_parameters(self.moving_range,self.bins)
+        inverse=self.moving.grid.lps_to_index[:3,:3]
+        shift=np.asarray(inverse@np.diag(self.moving.grid.spacing_xyz*.5),np.float32)
+        spacing=np.asarray(self.moving.grid.spacing_xyz,np.float32)
+        local_linear=np.asarray(self.grid.index_to_lps[:3,:3],np.float32)
+        local_offset=np.asarray(self.grid.center-model.center,np.float32)
+        local_center=np.asarray((np.asarray(self.grid.shape_xyz)-1)*.5,np.float32)
+        zero_in_range=bool(moving_range[0]<=np.float32(0.0)<=moving_range[1])
+        term=np.float32(np.float32(0.0)/bin_params[0]-bin_params[1])
+        zero_mbin=int(min(max(int(term),2),self.bins-3)) if np.isfinite(term) else 2
+        zero_frac=float(np.float32(term-np.float32(zero_mbin))) if np.isfinite(term) else 0.0
+        zero_w=np.zeros(4,np.float32)
+        if zero_in_range and np.isfinite(term):
+            for slot in range(4):
+                arg=abs(float(slot-1)-zero_frac)
+                if arg<1.0:
+                    zero_w[slot]=np.float32((arg*arg*(3.0*arg-6.0)+4.0)/6.0)
+                elif arg<2.0:
+                    t=2.0-arg
+                    zero_w[slot]=np.float32((t*t*t)/6.0)
+        packed=np.concatenate((
+            center,
+            np.asarray([moving_range[0],moving_range[1],bin_params[0]],np.float32),
+            bin_params,
+            shift.reshape(-1),
+            spacing,
+            local_linear.reshape(-1),
+            local_offset,
+            local_center,
+            zero_w,
+        ))
+        device_constants=self.ctx.upload(packed,'mattes_level_constants')
+        self._static_constants=(key,device_constants,float(bin_params[0]),
+                                zero_in_range,zero_mbin,zero_frac)
+        return self._static_constants[1:]
+
     def _device_control_supported(self,derivative):
         flag='streamed_mi_derivative' if derivative else 'streamed_mi_fixed_plan'
         return (self._device_control_mode and 'device_mi_control' in self.ctx.optimizations
@@ -447,6 +530,33 @@ class MetalMattesMetric:
             from fast_ants.backends.metal.metrics.mattes.finalize_fused import finalize_packed_device
         transform=model.transform(parameters)
         mapping=self.mapping_parameters(self.moving,transform)
+        use_fast=('packed_mi_geometry' in self.ctx.optimizations
+                  and 'fast_mi_derivative' in self.ctx.optimizations)
+        if use_fast:
+            dense_shape=self.grid.shape_xyz if (self._is_dense_unmasked and 'dense_integer_mi' in self.ctx.optimizations) else None
+            zero_support=self._get_zero_support()
+            static_c,width,zero_in_range,zero_mbin,zero_frac=self._get_static_constants(model)
+            plan,tasks=self._get_adaptive_tasks()
+            if derivative:
+                linear,translation=model.derivatives(parameters)
+                if not 1<=linear.shape[0]<=12:return None
+                from fast_ants.backends.metal.metrics.mattes.derivative import fast_derivative_histograms
+                local_geometry=(self.grid.index_to_lps[:3,:3],self.grid.center-model.center,
+                                (np.asarray(self.grid.shape_xyz)-1)*.5)
+                raw=fast_derivative_histograms(
+                    self.ctx,self.moving.data,self.indices,plan,tasks,self.bins,mapping,
+                    local_geometry,linear,translation,static_c,
+                    dense_shape=dense_shape,zero_support=zero_support,
+                    zero_mbin=zero_mbin,zero_frac=zero_frac)
+            else:
+                from fast_ants.backends.metal.metrics.mattes.sampling import fast_value_histograms
+                raw=fast_value_histograms(
+                    self.ctx,self.moving.data,self.indices,self.bins,mapping,plan,tasks,
+                    static_c,dense_shape=dense_shape,zero_support=zero_support,
+                    zero_in_range=zero_in_range,zero_mbin=zero_mbin)
+            packet=finalize_packed_device(self.ctx,raw.packed,raw.bins,raw.parameters,width,
+                                          bad_blocks=raw.bad_blocks)
+            return packet,raw.parameters
         if derivative:
             linear,translation=model.derivatives(parameters)
             if not 1<=linear.shape[0]<=12:return None

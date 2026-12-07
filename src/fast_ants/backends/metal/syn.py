@@ -79,13 +79,24 @@ class MetalSyNOps:
             fm,mf=self.cc_pair(fmid,mmid,radius,valid,_defer_control=deferred)
         else:
             fm=self.cc(fmid,mmid,radius,valid);mf=self.cc(mmid,fmid,radius,valid)
-        fs,ms=self.smooth_field(fm.update,update_variance),self.smooth_field(mf.update,update_variance)
-        if 'fused_scaled_compose' in self.context.optimizations and not capture:
+        deferred_scale=None
+        if 'device_scaled_compose' in self.context.optimizations and 'fused_scaled_compose' in self.context.optimizations and not capture:
+            from fast_ants.backends.metal.fields.composition import scaled_compose_pair_device
+            fs,ftiles=self.smooth_field(fm.update,update_variance,_return_max_tiles=True)
+            ms,mtiles=self.smooth_field(mf.update,update_variance,_return_max_tiles=True)
+            ft,mt,packed_max,target=scaled_compose_pair_device(
+                self,(fs,ms),(state.fixed_to_middle,state.moving_to_middle),
+                gradient_step,max_tiles=(ftiles,mtiles))
+            ft,mt=self.smooth_field(ft,total_variance),self.smooth_field(mt,total_variance)
+            deferred_scale=(fs.grid.spacing_xyz,ms.grid.spacing_xyz,packed_max,target)
+        elif 'fused_scaled_compose' in self.context.optimizations and not capture:
             from fast_ants.backends.metal.fields.composition import scaled_compose_pair
+            fs,ms=self.smooth_field(fm.update,update_variance),self.smooth_field(mf.update,update_variance)
             ft,mt,fscale,mscale=scaled_compose_pair(self,(fs,ms),
                 (state.fixed_to_middle,state.moving_to_middle),gradient_step)
             ft,mt=self.smooth_field(ft,total_variance),self.smooth_field(mt,total_variance)
         else:
+            fs,ms=self.smooth_field(fm.update,update_variance),self.smooth_field(mf.update,update_variance)
             fu,fscale=self.scale(fs,gradient_step);mu,mscale=self.scale(ms,gradient_step)
             ft=self.smooth_field(self.compose(fu,state.fixed_to_middle),total_variance)
             mt=self.smooth_field(self.compose(mu,state.moving_to_middle),total_variance)
@@ -104,6 +115,17 @@ class MetalSyNOps:
             ff=self.invert(fi.field,ft,_evaluate_final_residual=evaluate_residual)
             mi=self.invert(mt,state.moving_inverse,_evaluate_final_residual=evaluate_residual)
             mm=self.invert(mi.field,mt,_evaluate_final_residual=evaluate_residual)
+        if deferred_scale is not None:
+            fsp,msp,packed_max,target=deferred_scale
+            vectors=self.context.control(packed_max,'scaled_compose_maxima',6).reshape(2,3)
+            scale_details=[]
+            for sp,vector in zip((fsp,msp),vectors):
+                values=vector.astype(np.float64)/np.asarray(sp,np.float64)
+                maximum=float(np.sqrt(values@values))
+                factor=np.float32(target/maximum) if maximum>0 else np.float32(target)
+                scale_details.append({'maximum_spacing_scaled_norm':maximum,'scale':float(factor),
+                                      'effective_target':target})
+            fscale,mscale=scale_details
         next_state=SyNState(ff.field,fi.field,mm.field,mi.field)
         details={'forward_value':fm.value,'reverse_value':mf.value,'fixed_scale':fscale,'moving_scale':mscale,
                  'fixed_valid_centres':fm.valid_points,'moving_valid_centres':mf.valid_points,

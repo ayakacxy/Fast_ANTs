@@ -13,10 +13,12 @@ from fast_ants.backends.cpu.fp32.kernels import ONE
 from fast_ants.backends.cpu.fp32.kernels import add32
 from fast_ants.backends.cpu.fp32.metrics.mattes_kernels import _local_axis32
 from fast_ants.backends.cpu.fp32.metrics.mattes_kernels import _local_affine_integer_point32
-from fast_ants.backends.cpu.fp32.metrics.mattes_kernels import _sample_inside32,_interpolate_axes32
+from fast_ants.backends.cpu.fp32.metrics.mattes_kernels import _sample_inside32,_interpolate_axes32,_interpolate_interior_noanchor32
 from fast_ants.core.arithmetic32 import fma32
-from fast_ants.backends.cpu.fp32.metrics.parzen import parzen_add4,derivative_add4
+from fast_ants.backends.cpu.fp32.metrics.parzen import (
+    parzen_add4,derivative_add4,derivative_add_slots4_p6,derivative_add_slots4_p12)
 from fast_ants.backends.cpu.fp32.metrics.coordinates import map_integer4,integer_plan_kind
+from fast_ants.backends.cpu.fp32.metrics.value import _zero_bin_info
 
 _SAFE_BOUND=np.float32(1e8)
 
@@ -27,7 +29,9 @@ class DerivativeWorkspace32:
         if count<0 or bins<5 or not 1<=parameters<=12:
             raise ValueError('Derivative workspace needs count>=0, bins>=5 and 1..12 parameters')
         self.count,self.bins,self.parameters=int(count),int(bins),int(parameters)
-        self.block=max(4096,(self.count+127)//128)
+        threads=get_num_threads()
+        target=32 if threads<=1 else (threads*4 if threads<=16 else (threads*2 if threads<=64 else threads))
+        self.block=max(4096,(self.count+target-1)//target)
         self.chunks=(self.count+self.block-1)//self.block
         joint_shape=(self.chunks,self.bins,self.bins)
         derivative_shape=(*joint_shape,self.parameters)
@@ -76,6 +80,111 @@ def _gradient(data,base,offset,pixel,shift,spacing,gradient):
         if v1 and v2 and v3 and v4 and v5 and v6:
             gradient[c]=(_interpolate_axes32(data,xp0,xp1,yp0,yp1,zp0,zp1,fxp,fyp,fzp,pixel)-
                          _interpolate_axes32(data,xm0,xm1,ym0,ym1,zm0,zm1,fxm,fym,fzm,pixel))/spacing[c]
+
+
+@njit(cache=True,fastmath=False,inline='always')
+def _fast_floor32(x):
+    i=int(x)
+    return i-1 if x<np.float32(i) else i
+
+
+@njit(cache=True,fastmath=False,inline='always',error_model='numpy')
+def _gradient_interior32(data,bx,by,bz,ox,oy,oz,pixel,
+                         s00,s10,s20,s01,s11,s21,s02,s12,s22,sp0,sp1,sp2):
+    px0=ox+s00;py0=oy+s10;pz0=oz+s20
+    wpx=_fast_floor32(px0);wpy=_fast_floor32(py0);wpz=_fast_floor32(pz0)
+    xp0=bx+wpx;yp0=by+wpy;zp0=bz+wpz
+    vp0=_interpolate_axes32(data,xp0,xp0+1,yp0,yp0+1,zp0,zp0+1,
+                            px0-np.float32(wpx),py0-np.float32(wpy),pz0-np.float32(wpz),pixel)
+    mx0=ox-s00;my0=oy-s10;mz0=oz-s20
+    wmx=_fast_floor32(mx0);wmy=_fast_floor32(my0);wmz=_fast_floor32(mz0)
+    xm0=bx+wmx;ym0=by+wmy;zm0=bz+wmz
+    vm0=_interpolate_axes32(data,xm0,xm0+1,ym0,ym0+1,zm0,zm0+1,
+                            mx0-np.float32(wmx),my0-np.float32(wmy),mz0-np.float32(wmz),pixel)
+    g0=(vp0-vm0)/sp0
+
+    px1=ox+s01;py1=oy+s11;pz1=oz+s21
+    wpx=_fast_floor32(px1);wpy=_fast_floor32(py1);wpz=_fast_floor32(pz1)
+    xp0=bx+wpx;yp0=by+wpy;zp0=bz+wpz
+    vp1=_interpolate_axes32(data,xp0,xp0+1,yp0,yp0+1,zp0,zp0+1,
+                            px1-np.float32(wpx),py1-np.float32(wpy),pz1-np.float32(wpz),pixel)
+    mx1=ox-s01;my1=oy-s11;mz1=oz-s21
+    wmx=_fast_floor32(mx1);wmy=_fast_floor32(my1);wmz=_fast_floor32(mz1)
+    xm0=bx+wmx;ym0=by+wmy;zm0=bz+wmz
+    vm1=_interpolate_axes32(data,xm0,xm0+1,ym0,ym0+1,zm0,zm0+1,
+                            mx1-np.float32(wmx),my1-np.float32(wmy),mz1-np.float32(wmz),pixel)
+    g1=(vp1-vm1)/sp1
+
+    px2=ox+s02;py2=oy+s12;pz2=oz+s22
+    wpx=_fast_floor32(px2);wpy=_fast_floor32(py2);wpz=_fast_floor32(pz2)
+    xp0=bx+wpx;yp0=by+wpy;zp0=bz+wpz
+    vp2=_interpolate_axes32(data,xp0,xp0+1,yp0,yp0+1,zp0,zp0+1,
+                            px2-np.float32(wpx),py2-np.float32(wpy),pz2-np.float32(wpz),pixel)
+    mx2=ox-s02;my2=oy-s12;mz2=oz-s22
+    wmx=_fast_floor32(mx2);wmy=_fast_floor32(my2);wmz=_fast_floor32(mz2)
+    xm0=bx+wmx;ym0=by+wmy;zm0=bz+wmz
+    vm2=_interpolate_axes32(data,xm0,xm0+1,ym0,ym0+1,zm0,zm0+1,
+                            mx2-np.float32(wmx),my2-np.float32(wmy),mz2-np.float32(wmz),pixel)
+    g2=(vp2-vm2)/sp2
+    return g0,g1,g2
+
+
+@njit(cache=True,fastmath=False,inline='always',error_model='numpy')
+def _parzen_deriv_add32(pixel,width,normalized_min,bins,fb,zero_derivative,
+                        parameters,parameter_vector_end,intensity,
+                        joint,joint_correction,counts,derivative,derivative_correction):
+    term=pixel/width-normalized_min
+    moving_bin=min(max(int(term),2),bins-3);fraction=term-np.float32(moving_bin)
+    counts[fb]+=1
+    weights=parzen_add4(joint,joint_correction,fb,moving_bin,fraction)
+    if not zero_derivative:
+        if parameters==12:
+            derivative_add_slots4_p12(derivative,derivative_correction,intensity,fb,moving_bin,
+                                      weights[0],weights[1],weights[2],weights[3])
+        elif parameters==6:
+            derivative_add_slots4_p6(derivative,derivative_correction,intensity,fb,moving_bin,
+                                     weights[0],weights[1],weights[2],weights[3])
+        else:
+            for slot in literal_unroll((0,1,2,3)):
+                j=moving_bin-1+slot
+                weight=weights[slot]
+                for p in range(0,parameter_vector_end,4):
+                    derivative_add4(derivative,derivative_correction,intensity,fb,j,p,weight)
+                for p in range(parameter_vector_end,parameters):
+                    derivative[fb,j,p],derivative_correction[fb,j,p]=add32(
+                        derivative[fb,j,p],derivative_correction[fb,j,p],intensity[p]*weight)
+
+
+@njit(cache=True,fastmath=False,inline='always')
+def _jacobian_generic32(parameters,planned,jacobian_plan,linear_derivatives,translation_derivatives,
+                        gradient,local,intensity):
+    bad=False
+    for p in range(parameters):
+        kind=jacobian_plan[p,0]
+        if planned and kind==1:
+            total=gradient[jacobian_plan[p,1]]*local[jacobian_plan[p,2]]
+        elif planned and kind==2:
+            total=gradient[jacobian_plan[p,1]]
+        elif planned and kind==3:
+            column=jacobian_plan[p,2]
+            coordinate=local[column]
+            total=ZERO
+            for c in range(3):
+                spatial=fma32(linear_derivatives[p,c,column],coordinate,ZERO)
+                total=fma32(gradient[c],spatial,total)
+        elif planned and kind==4:
+            total=ZERO
+            for c in range(3):
+                total=fma32(gradient[c],translation_derivatives[p,c],total)
+        else:
+            total=ZERO
+            for c in range(3):
+                spatial=translation_derivatives[p,c]
+                for j in range(3):spatial=fma32(linear_derivatives[p,c,j],local[j],spatial)
+                total=fma32(gradient[c],spatial,total)
+        intensity[p]=total
+        if not np.isfinite(total):bad=True
+    return bad
 
 
 @njit(cache=True,fastmath=False)
@@ -129,105 +238,345 @@ def _jacobian_plan32(linear_derivatives,translation_derivatives):
 
 
 @njit(cache=True,fastmath=False)
+def _all_local_safe(points,local_linear,local_offset,local_center,points_are_integer):
+    if not points_are_integer:
+        return False
+    # Check finite/bounded local offsets against safe bound for integer point grids.
+    for c in range(3):
+        if not np.isfinite(local_offset[c]) or abs(local_offset[c])>np.float32(1e7):
+            return False
+        if not np.isfinite(local_center[c]) or abs(local_center[c])>np.float32(1e7):
+            return False
+        for j in range(3):
+            if not np.isfinite(local_linear[c,j]) or abs(local_linear[c,j])>np.float32(1e3):
+                return False
+    n=points.shape[0]
+    if n>0:
+        for idx in (0,n-1):
+            for j in range(3):
+                if not np.isfinite(points[idx,j]) or abs(points[idx,j])>np.float32(1e4):
+                    return False
+    return True
+
+
+@njit(cache=True,fastmath=False,error_model='numpy')
 def _chunk(data,points,fixed_bins,integer_linear,residual_linear,integer_offset,
            residual_offset,origin,bins,minimum,maximum,width,normalized_min,
            shift,spacing,local_linear,local_offset,local_center,linear_derivatives,
-           translation_derivatives,jacobian_plan,points_are_integer,safe_coefficients,start,end,
-           joint,joint_correction,counts,derivative,derivative_correction,zero_support):
+           translation_derivatives,jacobian_plan,points_are_integer,use_dense,dnz,dny,dnx,
+           safe_coefficients,all_local_safe,start,end,joint,joint_correction,counts,derivative,
+           derivative_correction,zero_support,zero_in_range,zero_mbin,zero_weights):
     joint.fill(ZERO);joint_correction.fill(ZERO);counts.fill(0)
     derivative.fill(ZERO);derivative_correction.fill(ZERO)
+    zero_counts=np.zeros(bins,np.int64)
+    has_zero=zero_support.size>0
+    fast_zero=has_zero and safe_coefficients and all_local_safe
+    nz,ny,nx=data.shape
     base=np.empty(3,np.int32);offset=np.empty(3,np.float32)
     batch_bases=np.empty((3,4),np.int32);batch_offsets=np.empty((3,4),np.float32)
     point_vector_end=end-(end-start)%4
     gradient=np.empty(3,np.float32);local=np.empty(3,np.float32)
     intensity=np.empty(linear_derivatives.shape[0],np.float32)
     geometric=valid=0;bad=False
-    for n in range(start,end):
-        if points_are_integer:
-            if points_are_integer==2 and n<point_vector_end:
-                lane=(n-start)%4
-                if lane==0:
-                    map_integer4(points,n,integer_linear,residual_linear,integer_offset,
-                                 residual_offset,origin,batch_bases,batch_offsets)
-                for c in range(3):base[c]=batch_bases[c,lane];offset[c]=batch_offsets[c,lane]
+    parameters=linear_derivatives.shape[0]
+    parameter_vector_end=(parameters//4)*4
+    is_affine_plan=False
+    if parameters==12:
+        ok=True
+        for p in range(9):
+            if jacobian_plan[p,0]!=1 or jacobian_plan[p,1]!=(p//3) or jacobian_plan[p,2]!=(p%3):
+                ok=False;break
+        if ok:
+            for p in range(9,12):
+                if jacobian_plan[p,0]!=2 or jacobian_plan[p,1]!=(p-9):
+                    ok=False;break
+        is_affine_plan=ok
+    is_rigid_unit_t=(
+        parameters==6
+        and jacobian_plan[3,0]==2 and jacobian_plan[3,1]==0
+        and jacobian_plan[4,0]==2 and jacobian_plan[4,1]==1
+        and jacobian_plan[5,0]==2 and jacobian_plan[5,1]==2
+    )
+    if use_dense:
+        ox=int(origin[0]);oy=int(origin[1]);oz=int(origin[2])
+        il00,il01,il02=integer_linear[0,0],integer_linear[0,1],integer_linear[0,2]
+        il10,il11,il12=integer_linear[1,0],integer_linear[1,1],integer_linear[1,2]
+        il20,il21,il22=integer_linear[2,0],integer_linear[2,1],integer_linear[2,2]
+        rl00,rl01,rl02=residual_linear[0,0],residual_linear[0,1],residual_linear[0,2]
+        rl10,rl11,rl12=residual_linear[1,0],residual_linear[1,1],residual_linear[1,2]
+        rl20,rl21,rl22=residual_linear[2,0],residual_linear[2,1],residual_linear[2,2]
+        io0,io1,io2=integer_offset[0],integer_offset[1],integer_offset[2]
+        ro0,ro1,ro2=residual_offset[0],residual_offset[1],residual_offset[2]
+        ll00,ll01,ll02=local_linear[0,0],local_linear[0,1],local_linear[0,2]
+        ll10,ll11,ll12=local_linear[1,0],local_linear[1,1],local_linear[1,2]
+        ll20,ll21,ll22=local_linear[2,0],local_linear[2,1],local_linear[2,2]
+        lo0,lo1,lo2=local_offset[0],local_offset[1],local_offset[2]
+        lc0,lc1,lc2=local_center[0],local_center[1],local_center[2]
+        s00,s10,s20=shift[0,0],shift[1,0],shift[2,0]
+        s01,s11,s21=shift[0,1],shift[1,1],shift[2,1]
+        s02,s12,s22=shift[0,2],shift[1,2],shift[2,2]
+        sp0,sp1,sp2=spacing[0],spacing[1],spacing[2]
+        shift_finite=(np.isfinite(s00) and np.isfinite(s10) and np.isfinite(s20)
+                      and np.isfinite(s01) and np.isfinite(s11) and np.isfinite(s21)
+                      and np.isfinite(s02) and np.isfinite(s12) and np.isfinite(s22))
+        mx=ny+nx;my=mx;mz=mx
+        if shift_finite:
+            sx_lim=max(abs(s00),max(abs(s01),abs(s02)))
+            sy_lim=max(abs(s10),max(abs(s11),abs(s12)))
+            sz_lim=max(abs(s20),max(abs(s21),abs(s22)))
+            if sx_lim<=np.float32(32.0) and sy_lim<=np.float32(32.0) and sz_lim<=np.float32(32.0):
+                mx=int(np.ceil(sx_lim))+2
+                my=int(np.ceil(sy_lim))+2
+                mz=int(np.ceil(sz_lim))+2
+        n=start
+        plane=dny*dnx
+        while n<end:
+            z=n//plane
+            rem=n-z*plane
+            y=rem//dnx
+            x0=rem-y*dnx
+            seg_len=min(dnx-x0,end-n)
+            x1=x0+seg_len
+            q1=y-oy;q2=z-oz
+            fq1=np.float32(q1);fq2=np.float32(q2)
+            rb0=io0+il01*q1+il02*q2;rb1=io1+il11*q1+il12*q2;rb2=io2+il21*q1+il22*q2
+            rv0=fma32(rl02,fq2,fma32(rl01,fq1,ro0))
+            rv1=fma32(rl12,fq2,fma32(rl11,fq1,ro1))
+            rv2=fma32(rl22,fq2,fma32(rl21,fq1,ro2))
+            dy_l=np.float32(y)-lc1;dz_l=np.float32(z)-lc2
+            rl_l0=lo0+ll01*dy_l+ll02*dz_l
+            rl_l1=lo1+ll11*dy_l+ll12*dz_l
+            rl_l2=lo2+ll21*dy_l+ll22*dz_l
+            q0_a=x0-ox;fq0_a=np.float32(q0_a)
+            q0_b=(x1-1)-ox;fq0_b=np.float32(q0_b)
+            ox_a=fma32(rl00,fq0_a,rv0);oy_a=fma32(rl10,fq0_a,rv1);oz_a=fma32(rl20,fq0_a,rv2)
+            ox_b=fma32(rl00,fq0_b,rv0);oy_b=fma32(rl10,fq0_b,rv1);oz_b=fma32(rl20,fq0_b,rv2)
+            dx_la=np.float32(x0)-lc0;dx_lb=np.float32(x1-1)-lc0
+            l0_a=rl_l0+ll00*dx_la;l1_a=rl_l1+ll10*dx_la;l2_a=rl_l2+ll20*dx_la
+            l0_b=rl_l0+ll00*dx_lb;l1_b=rl_l1+ll10*dx_lb;l2_b=rl_l2+ll20*dx_lb
+            row_bounded_local=(
+                safe_coefficients
+                and np.isfinite(l0_a) and abs(l0_a)<=_SAFE_BOUND
+                and np.isfinite(l1_a) and abs(l1_a)<=_SAFE_BOUND
+                and np.isfinite(l2_a) and abs(l2_a)<=_SAFE_BOUND
+                and np.isfinite(l0_b) and abs(l0_b)<=_SAFE_BOUND
+                and np.isfinite(l1_b) and abs(l1_b)<=_SAFE_BOUND
+                and np.isfinite(l2_b) and abs(l2_b)<=_SAFE_BOUND
+            )
+            interior=False
+            if (seg_len>=4 and shift_finite and (not has_zero or fast_zero)
+                    and mx<=32 and my<=32 and mz<=32
+                    and np.isfinite(ox_a) and np.isfinite(oy_a) and np.isfinite(oz_a)
+                    and np.isfinite(ox_b) and np.isfinite(oy_b) and np.isfinite(oz_b)
+                    and abs(ox_a)<=4194304.0 and abs(oy_a)<=4194304.0 and abs(oz_a)<=4194304.0
+                    and abs(ox_b)<=4194304.0 and abs(oy_b)<=4194304.0 and abs(oz_b)<=4194304.0):
+                ixa=rb0+il00*q0_a+int(np.floor(ox_a))
+                iya=rb1+il10*q0_a+int(np.floor(oy_a))
+                iza=rb2+il20*q0_a+int(np.floor(oz_a))
+                ixb=rb0+il00*q0_b+int(np.floor(ox_b))
+                iyb=rb1+il10*q0_b+int(np.floor(oy_b))
+                izb=rb2+il20*q0_b+int(np.floor(oz_b))
+                interior=(mx<=ixa<=nx-2-mx and mx<=ixb<=nx-2-mx
+                          and my<=iya<=ny-2-my and my<=iyb<=ny-2-my
+                          and mz<=iza<=nz-2-mz and mz<=izb<=nz-2-mz)
+            cur_n=n
+            if interior:
+                for x in range(x0,x1):
+                    q0=x-ox;fq0=np.float32(q0)
+                    bx=rb0+il00*q0;by=rb1+il10*q0;bz=rb2+il20*q0
+                    ox_=fma32(rl00,fq0,rv0)
+                    oy_=fma32(rl10,fq0,rv1)
+                    oz_=fma32(rl20,fq0,rv2)
+                    wx=_fast_floor32(ox_);wy=_fast_floor32(oy_);wz=_fast_floor32(oz_)
+                    ix=bx+wx;iy=by+wy;iz=bz+wz
+                    fb=int(fixed_bins[cur_n])
+                    cur_n+=1
+                    if fast_zero and zero_support[iz,iy,ix]:
+                        geometric+=1
+                        if zero_in_range:
+                            zero_counts[fb]+=1
+                            valid+=1
+                        continue
+                    pixel=_interpolate_interior_noanchor32(data,ix,iy,iz,
+                                                           ox_-np.float32(wx),oy_-np.float32(wy),oz_-np.float32(wz))
+                    geometric+=1
+                    if pixel<minimum or pixel>maximum:
+                        continue
+                    g0,g1,g2=_gradient_interior32(data,bx,by,bz,ox_,oy_,oz_,pixel,
+                                                  s00,s10,s20,s01,s11,s21,s02,s12,s22,sp0,sp1,sp2)
+                    if g0==ZERO and g1==ZERO and g2==ZERO and safe_coefficients and row_bounded_local:
+                        zero_derivative=True
+                    else:
+                        dx_l=np.float32(x)-lc0
+                        l0=rl_l0+ll00*dx_l;l1=rl_l1+ll10*dx_l;l2=rl_l2+ll20*dx_l
+                        bounded_local=(row_bounded_local or (
+                            np.isfinite(l0) and abs(l0)<=_SAFE_BOUND
+                            and np.isfinite(l1) and abs(l1)<=_SAFE_BOUND
+                            and np.isfinite(l2) and abs(l2)<=_SAFE_BOUND))
+                        zero_derivative=(g0==ZERO and g1==ZERO and g2==ZERO
+                                         and safe_coefficients and bounded_local)
+                        if not zero_derivative:
+                            planned=(safe_coefficients and bounded_local and
+                                     np.isfinite(g0) and np.isfinite(g1) and np.isfinite(g2))
+                            if planned and is_affine_plan:
+                                intensity[0]=g0*l0;intensity[1]=g0*l1;intensity[2]=g0*l2
+                                intensity[3]=g1*l0;intensity[4]=g1*l1;intensity[5]=g1*l2
+                                intensity[6]=g2*l0;intensity[7]=g2*l1;intensity[8]=g2*l2
+                                intensity[9]=g0;intensity[10]=g1;intensity[11]=g2
+                                if not (abs(g0)<np.float32(1e29) and abs(g1)<np.float32(1e29) and abs(g2)<np.float32(1e29)):
+                                    for p in range(12):
+                                        if not np.isfinite(intensity[p]):bad=True
+                            elif planned and is_rigid_unit_t:
+                                gradient[0]=g0;gradient[1]=g1;gradient[2]=g2
+                                local[0]=l0;local[1]=l1;local[2]=l2
+                                for p in range(3):
+                                    total=ZERO
+                                    for c in range(3):
+                                        spatial=fma32(linear_derivatives[p,c,0],l0,translation_derivatives[p,c])
+                                        spatial=fma32(linear_derivatives[p,c,1],l1,spatial)
+                                        spatial=fma32(linear_derivatives[p,c,2],l2,spatial)
+                                        total=fma32(gradient[c],spatial,total)
+                                    intensity[p]=total
+                                    if not np.isfinite(total):bad=True
+                                intensity[3]=g0;intensity[4]=g1;intensity[5]=g2
+                                if not (np.isfinite(g0) and np.isfinite(g1) and np.isfinite(g2)):
+                                    bad=True
+                            else:
+                                gradient[0]=g0;gradient[1]=g1;gradient[2]=g2
+                                local[0]=l0;local[1]=l1;local[2]=l2
+                                bad|=_jacobian_generic32(parameters,planned,jacobian_plan,linear_derivatives,
+                                                          translation_derivatives,gradient,local,intensity)
+                    _parzen_deriv_add32(pixel,width,normalized_min,bins,fb,zero_derivative,
+                                        parameters,parameter_vector_end,intensity,
+                                        joint,joint_correction,counts,derivative,derivative_correction)
+                    valid+=1
             else:
-                _local_affine_integer_point32(points,n,integer_linear,residual_linear,
-                    integer_offset,residual_offset,origin,base,offset)
-        else:
-            _map_general(points,n,integer_linear,residual_linear,integer_offset,
-                residual_offset,origin,base,offset)
-        pixel,inside=_sample_inside32(data,base,offset)
-        if not inside:continue
-        geometric+=1
-        # Match the existing FP32 path: out-of-range intensity samples never
-        # contribute a derivative PDF and need no gradient/Jacobian work.
-        if pixel<minimum or pixel>maximum:continue
-        known_zero=False
-        if zero_support.size:
-            xx=min(max(base[0]+int(np.floor(offset[0])),0),data.shape[2]-1)
-            yy=min(max(base[1]+int(np.floor(offset[1])),0),data.shape[1]-1)
-            zz=min(max(base[2]+int(np.floor(offset[2])),0),data.shape[0]-1)
-            known_zero=zero_support[zz,yy,xx]
-        if known_zero:
-            gradient.fill(ZERO)
-        else:
-            _gradient(data,base,offset,pixel,shift,spacing,gradient)
-        bounded_local=True
-        for c in range(3):
-            value=local_offset[c]
-            # This local physical coordinate uses the half-voxel centre, not
-            # the integer floor centre used by the sampling decomposition.
-            for j in range(3):value+=local_linear[c,j]*(points[n,j]-local_center[j])
-            local[c]=value
-            if not np.isfinite(value) or abs(value)>_SAFE_BOUND:bounded_local=False
-        zero_derivative=(gradient[0]==ZERO and gradient[1]==ZERO and gradient[2]==ZERO
-                         and safe_coefficients and bounded_local)
-        if not zero_derivative:
-            # A nonselected infinite gradient still contributes 0*inf in the
-            # full Jacobian expression. Do not hide it with a basis shortcut.
-            planned=(safe_coefficients and bounded_local and
-                     np.isfinite(gradient[0]) and np.isfinite(gradient[1]) and
-                     np.isfinite(gradient[2]))
-            for p in range(linear_derivatives.shape[0]):
-                kind=jacobian_plan[p,0]
-                if planned and kind==1:
-                    total=gradient[jacobian_plan[p,1]]*local[jacobian_plan[p,2]]
-                elif planned and kind==2:
-                    total=gradient[jacobian_plan[p,1]]
-                elif planned and kind==3:
-                    column=jacobian_plan[p,2]
-                    coordinate=local[column]
-                    total=ZERO
-                    for c in range(3):
-                        spatial=fma32(linear_derivatives[p,c,column],coordinate,ZERO)
-                        total=fma32(gradient[c],spatial,total)
-                elif planned and kind==4:
-                    total=ZERO
-                    for c in range(3):
-                        total=fma32(gradient[c],translation_derivatives[p,c],total)
+                for x in range(x0,x1):
+                    q0=x-ox;fq0=np.float32(q0)
+                    base[0]=rb0+il00*q0;base[1]=rb1+il10*q0;base[2]=rb2+il20*q0
+                    offset[0]=fma32(rl00,fq0,rv0)
+                    offset[1]=fma32(rl10,fq0,rv1)
+                    offset[2]=fma32(rl20,fq0,rv2)
+                    dx_l=np.float32(x)-lc0
+                    fb=int(fixed_bins[cur_n])
+                    cur_n+=1
+                    if fast_zero:
+                        bx=base[0]+int(np.floor(offset[0]))
+                        by=base[1]+int(np.floor(offset[1]))
+                        bz=base[2]+int(np.floor(offset[2]))
+                        if 0<=bx<nx-1 and 0<=by<ny-1 and 0<=bz<nz-1 and zero_support[bz,by,bx]:
+                            geometric+=1
+                            if zero_in_range:
+                                zero_counts[fb]+=1
+                                valid+=1
+                            continue
+                    pixel,inside=_sample_inside32(data,base,offset)
+                    if not inside:continue
+                    geometric+=1
+                    if pixel<minimum or pixel>maximum:continue
+                    known_zero=False
+                    if has_zero:
+                        xx=min(max(base[0]+int(np.floor(offset[0])),0),nx-1)
+                        yy=min(max(base[1]+int(np.floor(offset[1])),0),ny-1)
+                        zz=min(max(base[2]+int(np.floor(offset[2])),0),nz-1)
+                        known_zero=zero_support[zz,yy,xx]
+                    if known_zero:
+                        gradient.fill(ZERO)
+                    else:
+                        _gradient(data,base,offset,pixel,shift,spacing,gradient)
+                    local[0]=rl_l0+ll00*dx_l
+                    local[1]=rl_l1+ll10*dx_l
+                    local[2]=rl_l2+ll20*dx_l
+                    bounded_local=(row_bounded_local or (
+                        np.isfinite(local[0]) and abs(local[0])<=_SAFE_BOUND
+                        and np.isfinite(local[1]) and abs(local[1])<=_SAFE_BOUND
+                        and np.isfinite(local[2]) and abs(local[2])<=_SAFE_BOUND))
+                    zero_derivative=(gradient[0]==ZERO and gradient[1]==ZERO and gradient[2]==ZERO
+                                     and safe_coefficients and bounded_local)
+                    if not zero_derivative:
+                        planned=(safe_coefficients and bounded_local and
+                                 np.isfinite(gradient[0]) and np.isfinite(gradient[1]) and
+                                 np.isfinite(gradient[2]))
+                        bad|=_jacobian_generic32(parameters,planned,jacobian_plan,linear_derivatives,
+                                                  translation_derivatives,gradient,local,intensity)
+                    _parzen_deriv_add32(pixel,width,normalized_min,bins,fb,zero_derivative,
+                                        parameters,parameter_vector_end,intensity,
+                                        joint,joint_correction,counts,derivative,derivative_correction)
+                    valid+=1
+            n+=seg_len
+    else:
+        for n in range(start,end):
+            if points_are_integer:
+                if points_are_integer==2 and n<point_vector_end:
+                    lane=(n-start)%4
+                    if lane==0:
+                        map_integer4(points,n,integer_linear,residual_linear,integer_offset,
+                                     residual_offset,origin,batch_bases,batch_offsets)
+                    for c in range(3):base[c]=batch_bases[c,lane];offset[c]=batch_offsets[c,lane]
                 else:
-                    total=ZERO
-                    for c in range(3):
-                        spatial=translation_derivatives[p,c]
-                        for j in range(3):spatial=fma32(linear_derivatives[p,c,j],local[j],spatial)
-                        total=fma32(gradient[c],spatial,total)
-                intensity[p]=total
-                if not np.isfinite(total):bad=True
-        term=pixel/width-normalized_min
-        moving_bin=min(max(int(term),2),bins-3);fraction=term-np.float32(moving_bin)
-        fixed_bin=fixed_bins[n];counts[fixed_bin]+=1;valid+=1
-        weights=parzen_add4(joint,joint_correction,fixed_bin,moving_bin,fraction)
-        if not zero_derivative:
-            parameters=linear_derivatives.shape[0]
-            parameter_vector_end=(parameters//4)*4
-            for slot in literal_unroll((0,1,2,3)):
-                j=moving_bin-1+slot
-                weight=weights[slot]
-                for p in range(0,parameter_vector_end,4):
-                    derivative_add4(derivative,derivative_correction,intensity,fixed_bin,j,p,weight)
-                for p in range(parameter_vector_end,parameters):
-                    derivative[fixed_bin,j,p],derivative_correction[fixed_bin,j,p]=add32(
-                        derivative[fixed_bin,j,p],derivative_correction[fixed_bin,j,p],intensity[p]*weight)
+                    _local_affine_integer_point32(points,n,integer_linear,residual_linear,
+                        integer_offset,residual_offset,origin,base,offset)
+            else:
+                _map_general(points,n,integer_linear,residual_linear,integer_offset,
+                    residual_offset,origin,base,offset)
+            if fast_zero:
+                bx=base[0]+int(np.floor(offset[0]))
+                by=base[1]+int(np.floor(offset[1]))
+                bz=base[2]+int(np.floor(offset[2]))
+                if 0<=bx<nx-1 and 0<=by<ny-1 and 0<=bz<nz-1 and zero_support[bz,by,bx]:
+                    geometric+=1
+                    if zero_in_range:
+                        zero_counts[int(fixed_bins[n])]+=1
+                        valid+=1
+                    continue
+            pixel,inside=_sample_inside32(data,base,offset)
+            if not inside:continue
+            geometric+=1
+            # Match the existing FP32 path: out-of-range intensity samples never
+            # contribute a derivative PDF and need no gradient/Jacobian work.
+            if pixel<minimum or pixel>maximum:continue
+            known_zero=False
+            if has_zero:
+                xx=min(max(base[0]+int(np.floor(offset[0])),0),nx-1)
+                yy=min(max(base[1]+int(np.floor(offset[1])),0),ny-1)
+                zz=min(max(base[2]+int(np.floor(offset[2])),0),nz-1)
+                known_zero=zero_support[zz,yy,xx]
+            if known_zero:
+                gradient.fill(ZERO)
+            else:
+                _gradient(data,base,offset,pixel,shift,spacing,gradient)
+            bounded_local=True
+            for c in range(3):
+                value=local_offset[c]
+                # This local physical coordinate uses the half-voxel centre, not
+                # the integer floor centre used by the sampling decomposition.
+                for j in range(3):value+=local_linear[c,j]*(points[n,j]-local_center[j])
+                local[c]=value
+                if not np.isfinite(value) or abs(value)>_SAFE_BOUND:bounded_local=False
+            zero_derivative=(gradient[0]==ZERO and gradient[1]==ZERO and gradient[2]==ZERO
+                             and safe_coefficients and bounded_local)
+            if not zero_derivative:
+                # A nonselected infinite gradient still contributes 0*inf in the
+                # full Jacobian expression. Do not hide it with a basis shortcut.
+                planned=(safe_coefficients and bounded_local and
+                         np.isfinite(gradient[0]) and np.isfinite(gradient[1]) and
+                         np.isfinite(gradient[2]))
+                bad|=_jacobian_generic32(parameters,planned,jacobian_plan,linear_derivatives,
+                                          translation_derivatives,gradient,local,intensity)
+            _parzen_deriv_add32(pixel,width,normalized_min,bins,int(fixed_bins[n]),zero_derivative,
+                                parameters,parameter_vector_end,intensity,
+                                joint,joint_correction,counts,derivative,derivative_correction)
+            valid+=1
+    if fast_zero and zero_in_range:
+        for fb in range(bins):
+            zc=zero_counts[fb]
+            if zc>0:
+                counts[fb]+=zc
+                cnt_f=np.float32(zc)
+                for slot in range(4):
+                    j=zero_mbin-1+slot
+                    joint[fb,j],joint_correction[fb,j]=add32(
+                        joint[fb,j],joint_correction[fb,j],cnt_f*zero_weights[slot])
     return valid,geometric,bad
 
 
@@ -235,13 +584,16 @@ def _chunk(data,points,fixed_bins,integer_linear,residual_linear,integer_offset,
 def _histograms(data,points,fixed_bins,integer_linear,residual_linear,integer_offset,
                 residual_offset,origin,bins,minimum,maximum,width,normalized_min,
                 shift,spacing,local_linear,local_offset,local_center,linear_derivatives,
-                translation_derivatives,points_are_integer,parallel,block,partial_joint,
+                translation_derivatives,points_are_integer,use_dense,dnz,dny,dnx,parallel,block,partial_joint,
                 partial_joint_correction,partial_counts,partial_derivative,
                 partial_derivative_correction,sizes,bad,joint,joint_correction,counts,
                 derivative,derivative_correction,zero_support):
     safe=_safe_coefficients(linear_derivatives,translation_derivatives)
+    all_local_safe=_all_local_safe(points,local_linear,local_offset,local_center,points_are_integer)
+    zero_in_range,zero_mbin,zero_weights=_zero_bin_info(bins,minimum,maximum,width,normalized_min)
     jacobian_plan=_jacobian_plan32(linear_derivatives,translation_derivatives)
     chunks=partial_joint.shape[0]
+    total_count=fixed_bins.size
     if parallel:
         for task in prange(chunks):
             chunk=np.int64(task)
@@ -249,36 +601,57 @@ def _histograms(data,points,fixed_bins,integer_linear,residual_linear,integer_of
                 integer_linear,residual_linear,integer_offset,residual_offset,origin,
                 bins,minimum,maximum,width,normalized_min,shift,spacing,local_linear,
                 local_offset,local_center,linear_derivatives,translation_derivatives,
-                jacobian_plan,points_are_integer,safe,chunk*block,min((chunk+1)*block,points.shape[0]),
+                jacobian_plan,points_are_integer,use_dense,dnz,dny,dnx,safe,all_local_safe,
+                chunk*block,min((chunk+1)*block,total_count),
                 partial_joint[chunk],partial_joint_correction[chunk],partial_counts[chunk],
-                partial_derivative[chunk],partial_derivative_correction[chunk],zero_support)
+                partial_derivative[chunk],partial_derivative_correction[chunk],zero_support,
+                zero_in_range,zero_mbin,zero_weights)
     else:
         for chunk in range(chunks):
             sizes[chunk,0],sizes[chunk,1],bad[chunk]=_chunk(data,points,fixed_bins,
                 integer_linear,residual_linear,integer_offset,residual_offset,origin,
                 bins,minimum,maximum,width,normalized_min,shift,spacing,local_linear,
                 local_offset,local_center,linear_derivatives,translation_derivatives,
-                jacobian_plan,points_are_integer,safe,chunk*block,min((chunk+1)*block,points.shape[0]),
+                jacobian_plan,points_are_integer,use_dense,dnz,dny,dnx,safe,all_local_safe,
+                chunk*block,min((chunk+1)*block,total_count),
                 partial_joint[chunk],partial_joint_correction[chunk],partial_counts[chunk],
-                partial_derivative[chunk],partial_derivative_correction[chunk],zero_support)
+                partial_derivative[chunk],partial_derivative_correction[chunk],zero_support,
+                zero_in_range,zero_mbin,zero_weights)
     joint.fill(ZERO);joint_correction.fill(ZERO);counts.fill(0)
     derivative.fill(ZERO);derivative_correction.fill(ZERO)
     valid=geometric=0;bad_derivative=False
     for chunk in range(chunks):
         valid+=sizes[chunk,0];geometric+=sizes[chunk,1];bad_derivative|=bad[chunk]
+    parameters=linear_derivatives.shape[0]
+    if parallel:
+        for task in prange(bins):
+            i=np.int64(task)
+            c=0
+            for chunk in range(chunks):
+                c+=partial_counts[chunk,i]
+                for j in range(bins):
+                    joint[i,j],joint_correction[i,j]=add32(joint[i,j],joint_correction[i,j],partial_joint[chunk,i,j])
+                    for p in range(parameters):
+                        derivative[i,j,p],derivative_correction[i,j,p]=add32(
+                            derivative[i,j,p],derivative_correction[i,j,p],partial_derivative[chunk,i,j,p])
+            counts[i]=c
+    else:
         for i in range(bins):
-            counts[i]+=partial_counts[chunk,i]
-            for j in range(bins):
-                joint[i,j],joint_correction[i,j]=add32(joint[i,j],joint_correction[i,j],partial_joint[chunk,i,j])
-                for p in range(linear_derivatives.shape[0]):
-                    derivative[i,j,p],derivative_correction[i,j,p]=add32(
-                        derivative[i,j,p],derivative_correction[i,j,p],partial_derivative[chunk,i,j,p])
+            c=0
+            for chunk in range(chunks):
+                c+=partial_counts[chunk,i]
+                for j in range(bins):
+                    joint[i,j],joint_correction[i,j]=add32(joint[i,j],joint_correction[i,j],partial_joint[chunk,i,j])
+                    for p in range(parameters):
+                        derivative[i,j,p],derivative_correction[i,j,p]=add32(
+                            derivative[i,j,p],derivative_correction[i,j,p],partial_derivative[chunk,i,j,p])
+            counts[i]=c
     return joint,counts,derivative,valid,geometric,bad_derivative
 
 
 def derivative_histogram32(data,points,fixed_bins,mapping,bins,moving_range,width,normalized_min,
                            gradient_geometry,local_geometry,linear_derivatives,
-                           translation_derivatives,*,points_are_integer=False,workspace=None,zero_support=None):
+                           translation_derivatives,*,points_are_integer=False,workspace=None,zero_support=None,dense_shape=None):
     """Consume validated FP32 samples; return borrowed PDFs and sample flags.
 
     ``gradient_geometry`` is (LPS half-spacing shift, spacing), while
@@ -286,8 +659,8 @@ def derivative_histogram32(data,points,fixed_bins,mapping,bins,moving_range,widt
     triple already used by the unfused FP32 parameter-Jacobian implementation.
     """
     parameters=linear_derivatives.shape[0]
-    workspace=(DerivativeWorkspace32(len(points),bins,parameters) if workspace is None else workspace)
-    if (workspace.count,workspace.bins,workspace.parameters)!=(len(points),bins,parameters):
+    workspace=(DerivativeWorkspace32(len(fixed_bins),bins,parameters) if workspace is None else workspace)
+    if (workspace.count,workspace.bins,workspace.parameters)!=(len(fixed_bins),bins,parameters):
         raise ValueError('Derivative workspace does not match samples, bins and parameters')
     if zero_support is None:
         zero_support=workspace.empty_zero_support
@@ -295,10 +668,18 @@ def derivative_histogram32(data,points,fixed_bins,mapping,bins,moving_range,widt
           or not zero_support.flags.c_contiguous or not np.isfinite(gradient_geometry[0]).all()
           or np.any(np.abs(gradient_geometry[0])>1)):
         raise ValueError('Zero support needs a matching Boolean volume and shifts within one voxel')
+    origin=mapping[4]
+    use_dense=(
+        dense_shape is not None and points_are_integer
+        and int(np.prod(dense_shape))==len(fixed_bins)
+        and np.all(np.isfinite(origin)) and np.all(origin==np.floor(origin))
+    )
+    dnz,dny,dnx=(int(dense_shape[0]),int(dense_shape[1]),int(dense_shape[2])) if use_dense else (1,1,1)
     return _histograms(data,points,fixed_bins,*mapping,bins,np.float32(moving_range[0]),
         np.float32(moving_range[1]),np.float32(width),np.float32(normalized_min),
         *gradient_geometry,*local_geometry,linear_derivatives,translation_derivatives,
-        integer_plan_kind(points,mapping,points_are_integer),len(points)>=16384 and get_num_threads()>1,workspace.block,
+        integer_plan_kind(points,mapping,points_are_integer),use_dense,dnz,dny,dnx,
+        len(fixed_bins)>=16384 and get_num_threads()>1,workspace.block,
         workspace.partial_joint,workspace.partial_joint_correction,workspace.partial_counts,
         workspace.partial_derivative,workspace.partial_derivative_correction,workspace.sizes,
         workspace.bad,workspace.joint,workspace.joint_correction,workspace.counts,

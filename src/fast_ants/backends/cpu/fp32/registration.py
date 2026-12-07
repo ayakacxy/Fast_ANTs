@@ -7,8 +7,8 @@ from pathlib import Path
 import time
 import numpy as np
 
-from fast_ants.backends.cpu.fp64.fields import inverse_consistency
-from fast_ants.backends.cpu.fp64.fields import jacobian_determinant
+from fast_ants.quality.output_kernels import output_quality
+from fast_ants.pipeline.preprocessing import PreparationCache
 from fast_ants.pipeline.convergence import WindowConvergence
 from fast_ants.backends.cpu.fp32.images import image32
 from fast_ants.backends.cpu.fp32.filtering import smooth_image32
@@ -31,7 +31,8 @@ from fast_ants.core.config import LinearStage
 
 
 def register_nonlinear32(fixed,moving,initial_transform,*,syn_stage=None,fixed_mask=None,
-                          moving_mask=None,output_directory=None,callback=None):
+                          moving_mask=None,output_directory=None,callback=None,
+                          _normalized=None,_preparation=None):
     """Validate FP32 SyN independently of linear-optimizer trajectory differences.
 
     The linear map is an explicit frozen input. This function alone is not a
@@ -40,11 +41,13 @@ def register_nonlinear32(fixed,moving,initial_transform,*,syn_stage=None,fixed_m
     """
     stage=SyNStage() if syn_stage is None else syn_stage
     started=time.perf_counter();history=[]
-    nf,nm=image32(fixed,normalize=True),image32(moving,normalize=True)
+    nf,nm=(image32(fixed,normalize=True),image32(moving,normalize=True)) if _normalized is None else _normalized
+    smooth=(smooth_image32 if _preparation is None else
+            lambda image,sigma,units:_preparation.smooth(smooth_image32,image,sigma,units))
     state=None
     for level,(iterations,shrink,sigma) in enumerate(zip(stage.iterations,stage.shrink_factors,stage.smoothing_sigmas)):
         level_started=time.perf_counter()
-        fs,ms=smooth_image32(nf,sigma,stage.smoothing_units),smooth_image32(nm,sigma,stage.smoothing_units)
+        fs,ms=smooth(nf,sigma,stage.smoothing_units),smooth(nm,sigma,stage.smoothing_units)
         grid=shrink_grid(fixed.grid,shrink)
         state=identity_state32(grid) if state is None else adapt_state32(state,grid)
         # Callback results must retain independent storage. Without an observer,
@@ -71,11 +74,9 @@ def register_nonlinear32(fixed,moving,initial_transform,*,syn_stage=None,fixed_m
     inverse_pull=CompositeTransform((initial_transform.inverse(),inverse))
     warped=pull_image32(image32(moving),fixed.grid,forward,initial_transform)
     # QA is separate from the production kernels and evaluates stored FP32 data in FP64.
-    jacobian=jacobian_determinant(forward)
-    quality={'nonlinear_inverse_consistency':inverse_consistency(forward,inverse),
-             'minimum_nonlinear_jacobian':float(jacobian.min()),'nonpositive_jacobian_points':int((jacobian<=0).sum()),
-             'total_seconds_diagnostic_not_benchmark':time.perf_counter()-started,
-             'peak_retained_state_field_bytes':int(sum(f.data.nbytes for f in state.fields().values()))}
+    quality=output_quality(forward,inverse)
+    quality.update({'total_seconds_diagnostic_not_benchmark':time.perf_counter()-started,
+                    'peak_retained_state_field_bytes':int(sum(f.data.nbytes for f in state.fields().values()))})
     configuration={'precision':'FP32 dense nonlinear kernels; frozen linear input; CPU FP64 small geometry/coefficient/control setup',
                    'linear_transform_scope':'supplied frozen map; FP32 linear optimization not asserted by this function',
                    'syn_stage':asdict(stage),'coordinate_system':'LPS mm',
@@ -116,10 +117,14 @@ def register32(fixed,moving,*,linear_stages=None,syn_stage=None,initialization_f
     started=time.perf_counter()
     out=None if output_directory is None else Path(output_directory)
     linear_stages=(LinearStage('Rigid'),LinearStage('Affine')) if linear_stages is None else tuple(linear_stages)
+    normalized=(image32(fixed,normalize=True),image32(moving,normalize=True))
+    preparation=PreparationCache(256*1024**2)
     linear=register_linear32(fixed,moving,linear_stages,initialization_feature,seed,fixed_mask,moving_mask,
-                              None if out is None else out/'linear',precision_policy=linear_precision)
+                              None if out is None else out/'linear',precision_policy=linear_precision,
+                              _normalized=normalized,_preparation=preparation,_warp_output=False)
     result=register_nonlinear32(fixed,moving,linear.fixed_to_moving,syn_stage=syn_stage,fixed_mask=fixed_mask,
-                                 moving_mask=moving_mask,output_directory=out,callback=callback)
+                                 moving_mask=moving_mask,output_directory=out,callback=callback,
+                                 _normalized=normalized,_preparation=preparation)
     result.history=linear.history+result.history
     result.configuration.update({'precision':'ordinary FP32 volume kernels and float1 transform/CG state; float1 histogram finalization and native CPU FP64 geometry/scalar setup',
                                   'reference_target':'ANTs --float 1 behavior reference; algorithm and registration quality under validation',

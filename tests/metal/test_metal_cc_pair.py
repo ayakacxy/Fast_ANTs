@@ -105,10 +105,35 @@ class MetalCCPairTests(unittest.TestCase):
         calls = ctx.kernels - before
         self.assertEqual(calls['cc_pair'], 1)
         self.assertEqual(calls['cc'], 0)
-        self.assertEqual(calls['gradient'], 2)
+        self.assertEqual(calls['gradient'] + calls['gradient3d'] + calls['gradient_axial3d'], 2)
         self.assertEqual(calls['valid_ones'], 1)
         self.assertEqual(calls['cc_reduce_tiles'], 1)
         self.assertEqual(calls['cc_reduce_merge'], 1)
+
+    def test_pair_unmasked_fast_path_eliminates_gradient_and_mask_allocations(self):
+        ctx_ref = self.context_type(('parallel_cc', 'paired_cc', 'cc_window_stats'))
+        ops_ref = self.ops_type(ctx_ref)
+        ctx = self.context_type(('parallel_cc', 'paired_cc', 'cc_window_stats', 'unmasked_cc_fast'))
+        ops = self.ops_type(ctx)
+        matrix = np.eye(4)
+        matrix[:3, :3] = np.diag([0.8, 1.2, 1.5])
+        grid = Grid((5, 7, 9), matrix)
+        z, y, x = np.indices(grid.shape_zyx)
+        fixed = Image((np.sin(0.3 * x) + np.cos(0.4 * y) + 0.12 * z).astype(np.float32), grid)
+        moving = Image((np.sin(0.3 * x + 0.1) + np.cos(0.4 * y - 0.1) + 0.1 * z).astype(np.float32), grid)
+        ref_f, ref_m = ops_ref.cc_pair(ops_ref.image(fixed), ops_ref.image(moving), radius=2)
+        fixed_dev, moving_dev = ops.image(fixed), ops.image(moving)
+        before = ctx.kernels.copy()
+        fwd, rev = ops.cc_pair(fixed_dev, moving_dev, radius=2)
+        calls = ctx.kernels - before
+        self.assertEqual(calls['gradient'] + calls['gradient3d'] + calls['gradient_axial3d'], 0)
+        self.assertEqual(calls['valid_ones'], 0)
+        self.assertAlmostEqual(fwd.value, ref_f.value, delta=1e-7)
+        self.assertAlmostEqual(rev.value, ref_m.value, delta=1e-7)
+        self.assertEqual(fwd.valid_points, ref_f.valid_points)
+        self.assertEqual(rev.valid_points, ref_m.valid_points)
+        np.testing.assert_allclose(ctx.download(fwd.update.data), ctx_ref.download(ref_f.update.data), atol=1e-6, rtol=1e-5)
+        np.testing.assert_allclose(ctx.download(rev.update.data), ctx_ref.download(ref_m.update.data), atol=1e-6, rtol=1e-5)
 
 
 if __name__ == '__main__':

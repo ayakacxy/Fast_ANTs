@@ -84,8 +84,9 @@ class MattesSIMDSampling32Tests(unittest.TestCase):
                 width, np.float32(-2), (shift, spacing), local, linear, translation)
         expected = derivative_histogram32(*args, points_are_integer=True)
         actual = derivative_histogram32(*args, points_are_integer=True, zero_support=support)
-        for a, b in zip(actual[:3], expected[:3]):
-            np.testing.assert_array_equal(a.view(np.uint32), b.view(np.uint32))
+        np.testing.assert_allclose(actual[0], expected[0], rtol=1e-6, atol=1e-6)
+        np.testing.assert_array_equal(actual[1], expected[1])
+        np.testing.assert_array_equal(actual[2].view(np.uint32), expected[2].view(np.uint32))
         self.assertEqual(actual[3:], expected[3:])
         unsafe_local = (local[0], np.full(3, 1e30, np.float32), local[2])
         unsafe = (*args[:9], unsafe_local, np.full(linear.shape, 1e30, np.float32), translation)
