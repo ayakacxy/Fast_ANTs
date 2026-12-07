@@ -115,13 +115,13 @@ flowchart LR
 
 ### CPU FP32：可复用流式工作区
 
-`ValueWorkspace32` 和 `DerivativeWorkspace32` 的块长为 `max(4096, ceil(N/128))`，因此最多有 128 个块。主要局部数组为联合 PDF 的 `[C,B,B]`，导数求值还使用 `[C,B,B,P]`，两者均有补偿数组；计数、有效标志和最终 PDF 在后续求值时复用。公共度量结果会复制最终 PDF，后续工作区复用不会覆盖已返回的结果。
+`ValueWorkspace32` 和 `DerivativeWorkspace32` 按可被线程数整除的目标分块调度（常规多核下约 `40`–`80` 块，最多 128 个块）。主要局部数组为联合 PDF 的 `[C,B,B]`，导数求值还使用 `[C,B,B,P]`，两者均有补偿数组；计数、有效标志和最终 PDF 在后续求值时复用。公共度量结果会复制最终 PDF，后续工作区复用不会覆盖已返回的结果。
 
 块内每处理一个样本，就完成映射、插值、梯度和参数贡献计算，并立即累加到私有 PDF。工作区大小由 $C$、 $B$ 和 $P$ 决定，无须分配 $N\times P$ 导数。
 
-稠密整数采样计划每次映射四个样本。有效性检查与三线性插值共享各轴的索引，省去重复的取整和边界截断。三次 Parzen 权重与连续导数通道使用四路更新，直方图分块边界和合并顺序保持固定。
+稠密整数采样计划每次映射四个样本，配合快速 floor、`uint8` 固定分箱存储（`B <= 255`）及内点无钳位三线性插值。三次 Parzen 权重每次更新仅执行单次矢量除法（`parzen_add4`），6 参数刚体与 12 参数仿射路径将 Parzen 权重与导数累加融合进四槽位 SIMD 内核（`derivative_add_slots4_p6` 与 `derivative_add_slots4_p12`），同时保持固定的分块边界与合并顺序。
 
-对于梯度位移各轴不超过一个体素的大型度量，缓存一个布尔图像，标记梯度插值支持域完全为零的单元。预处理通过三次可分离遍历，检查各轴截断后的 `[i-1,i+2]` 范围；命中后直接使用零梯度，省去六次偏移插值。支持域只针对每幅不变的移动图像准备一次，保留空间为每体素一个字节，不使用强度阈值。非零区域和不支持的位移几何继续执行常规插值，不安全的 Jacobian 运算仍保留有限值检查。
+对于梯度位移各轴不超过一个体素的大型度量，在满足双增益门限（原始零比例 `>= 0.20` 且腐蚀后支撑比例 `>= 0.10`）时缓存一个布尔图像，标记梯度插值支持域完全为零的单元。预处理通过三次可分离遍历检查各轴截断后的 `[i-1,i+2]` 范围；命中后直接使用零梯度，省去六次偏移插值。支持域只针对每幅不变的移动图像准备一次，保留空间为每体素一个字节，不使用强度阈值。非零区域和不支持的位移几何继续执行常规插值，不安全的 Jacobian 运算仍保留有限值检查。
 
 ### Metal：参数通道共享采样结果
 
@@ -178,9 +178,7 @@ flowchart TD
 
 每个活跃行保留最多 $W=\min(n_x,2r_x+1)$ 个统计，每个统计包含 7 个 FP32 数值和一个整数计数。当前平面按顺序用 Chan 公式合并，并不通过从平方和中直接减去移出平面的原始方差来更新。
 
-连续且无掩膜的输入使用独立 SIMD 路径，一次计算四个相邻 x 平面，在 `[7,n_x]` 行缓冲区保存各平面的七个统计量。同一行各平面的有效计数相同，因此每种窗口长度的 Chan 合并比例和交叉权重只计算一次；中心遍历仍按队列路径的顺序合并平面。行缓冲区规模为 $O(Kn_x)$，无须保存全图统计数组。SyN 直接传递无掩膜状态，省去每轮有效性图初始化；调度时无须扫描布尔数组判断是否有掩膜。
-
-两侧更新共用统计量。普通 CPU FP32 路径直接计算所需中心梯度，省去两份完整 `[3,z,y,x]` 梯度数组。CPU FP64 也复用平面队列，并在无掩膜双向计算中共享遍历。
+连续且无掩膜的输入走专用的可分离路径：`cc_separable.py`（FP32）与 `cc_pair.py`（FP64）按二维 `(z_slab, y_strip)` 任务网格调度，采用与线程数无关的行序归约、提纯平面计数与缩放系数、内点无钳位偏移坐标，并在 FP32 行内使用四路 Kahan 求和，从而避免全图统计数组并保证不同线程数下的结果完全确定。普通 CPU FP32 路径直接计算所需中心梯度，省去两份完整 `[3,z,y,x]` 梯度数组。
 
 ### Metal 窗口与分块
 
@@ -188,7 +186,7 @@ flowchart TD
 
 该路径支持半径 0–4。独立的分块路径将固定／移动强度及有效性加载到 threadgroup 共享内存，包括 `16x4x4` 输出块周围的 halo，支持半径不超过 2。两者在半径超出支持范围时使用通用邻域实现，掩膜和边缘截断窗口都计入统计。
 
-源码：[CPU FP32 队列](../../src/fast_ants/backends/cpu/fp32/metrics/cc_queue.py)、[CPU FP32 无掩膜 SIMD](../../src/fast_ants/backends/cpu/fp32/metrics/cc_simd.py)、[FP64 双向 CC](../../src/fast_ants/backends/cpu/fp64/metrics/cc_pair.py)、[Metal 窗口遍历](../../src/fast_ants/backends/metal/metrics/cc/window.py)、[Metal 共享内存分块](../../src/fast_ants/backends/metal/metrics/cc/tiled.py)。
+源码：[CPU FP32 队列](../../src/fast_ants/backends/cpu/fp32/metrics/cc_queue.py)、[CPU FP32 可分离 CC](../../src/fast_ants/backends/cpu/fp32/metrics/cc_separable.py)、[CPU FP32 无掩膜 SIMD](../../src/fast_ants/backends/cpu/fp32/metrics/cc_simd.py)、[FP64 双向 CC](../../src/fast_ants/backends/cpu/fp64/metrics/cc_pair.py)、[Metal 窗口遍历](../../src/fast_ants/backends/metal/metrics/cc/window.py)、[Metal 共享内存分块](../../src/fast_ants/backends/metal/metrics/cc/tiled.py)。
 
 ## 6. 场滤波、复合与求逆
 
@@ -283,15 +281,15 @@ Metal 输出路径按 CPU 分块计算逆一致性和 Jacobian 摘要，直接�
 
 ### 设备数据与 Mattes 互信息
 
-CUDA 后端在配准期间将图像和四个 SyN 状态场常驻为设备端 FP32 数组，小型几何矩阵、滤波系数、优化器更新与收敛判断留在主机端。设备几何在单次配准上下文中缓存，公共接口返回的数组均为独立副本。
+CUDA 后端在配准期间将图像和四个 SyN 状态场常驻为设备端 FP32 数组，小型几何矩阵、滤波系数、优化器更新与收敛判断留在主机端。每层网格元数据与控制缓冲在迭代间缓存复用，公共接口返回的数组均为独立副本。
 
-Mattes 计算按固定图像的直方图分箱对样本分组。只需要度量值的试探会跳过梯度和参数导数计算。程序将预热后的采样、直方图和终结处理内核放入 CUDA Graph，并使用锁页内存传递少量控制参数和计算结果。每次重放会集中提交这些操作，在 CPU 读取度量和导数前等待 GPU 完成。FP32 直方图累加顺序可能产生差异，因此通过写出结果评估最终配准质量，不要求逐位相同。
+Mattes 计算按固定图像的直方图分箱对样本分组。只需要度量值的试探会跳过梯度和参数导数计算。导数内核使用共享内存变换矩阵、展开参数循环、线程局部零命中计数以及覆盖斜交网格的双门限 `zero_support32` 掩膜；预热后的采样、直方图与终结内核在多条子流上并发执行并被捕获进 CUDA Graph，控制参数与结果包均通过锁页内存传递。FP32 直方图原子累加顺序可能产生差异，因此通过写出结果评估最终配准质量，不要求逐位相同。
 
 ### CC、滤波与逆场
 
-局部 CC 一起计算正向和逆向更新，复用邻域计算并保留各自的场；分数读取可延迟到主机需要收敛值时。场高斯滤波直接读取分量与体素的原生存储，相邻线程写入相邻体素，最后一遍可将平滑与边界处理、场混合合并。
+无掩膜 `radius=2` SyN 阶段使用 `_cc_pair_separable_r2`，通过 Z 轴滑窗共享内存计算可分离统计量，并内联计算正交或斜交梯度。场高斯滤波采用合并访存的 X/Z 遍及共享内存 Y 轴分块核（`convolve_field_y_tile`），最后一遍将平滑与边界清零、小方差混合合并。
 
-逆场求解先提交两个方向的计算，再共享一次控制量读取。每个方向各自维护残差历史和停止判断，作出判断后才提交下一次迭代，从而减少同步并保持先更新、后停止的顺序。
+SyN 更新缩放与双向逆场求解将双方参数打包进 8-uint32 设备端控制包（`syn_scale_pair`），串联 FP64 `scale_factor_device`、`scaled_compose_device` 与打包无归一化逆场步进（`inverse_step_device_nonorm`），消除 SyN 步内多余的主机同步；每个方向仍保持独立的残差历史与停止判断，作出判断后才提交下一轮迭代。
 
 ### 输出质量与写出
 
@@ -299,7 +297,7 @@ CUDA 质量检查读取 FP32 场，将数值转为 FP64 后计算物理坐标、
 
 共享 NIfTI 写出器默认使用 gzip level 0。`FAST_ANTS_GZIP_LEVEL=1` 启用压缩，解压后的头和数组不变。可用时 pigz 每个文件使用两个工作线程，进程返回前等待所有输出流完成。
 
-源码：[CUDA 运行时](../../src/fast_ants/backends/cuda/runtime.py)、[Mattes 调度](../../src/fast_ants/backends/cuda/metrics/mattes/metric.py)、[CC 算子](../../src/fast_ants/backends/cuda/metrics/cc/operators.py)、[场滤波](../../src/fast_ants/backends/cuda/filtering.py)、[逆场调度](../../src/fast_ants/backends/cuda/fields/inverse.py)、[输出质量检查](../../src/fast_ants/backends/cuda/output_quality.py)和 [NIfTI 写出](../../src/fast_ants/io/nifti.py)。
+源码：[CUDA 运行时](../../src/fast_ants/backends/cuda/runtime.py)、[Mattes 调度](../../src/fast_ants/backends/cuda/metrics/mattes/metric.py)、[CC 算子](../../src/fast_ants/backends/cuda/metrics/cc/operators.py)、[CC 滑窗核](../../src/fast_ants/backends/cuda/metrics/cc/window.py)、[场滤波](../../src/fast_ants/backends/cuda/filtering.py)、[逆场调度](../../src/fast_ants/backends/cuda/fields/inverse.py)、[输出质量检查](../../src/fast_ants/backends/cuda/output_quality.py)和 [NIfTI 写出](../../src/fast_ants/io/nifti.py)。
 
 ## 数值稳定性与性能分析
 

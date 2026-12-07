@@ -4,7 +4,7 @@
 
 **基于 ANTs 配准算法的 Python 加速实现。**
 
-[![Version: 0.3.0](https://img.shields.io/badge/Version-0.3.0-5D5FEF)](docs/zh-CN/changelog.md)
+[![Version: 0.4.0](https://img.shields.io/badge/Version-0.4.0-5D5FEF)](docs/zh-CN/changelog.md)
 [![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-blue)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![CPU: Numba](https://img.shields.io/badge/CPU-Numba-00A3E0)](docs/zh-CN/optimizations.md)
@@ -26,24 +26,24 @@ Fast ANTs 用 Python 实现了 ANTs/ITK 的刚体 → 仿射 → greedy SyN 配�
 
 | 操作系统 · 硬件 / 线程 | 后端 | 耗时 / s | 加速比 | 前景 NCC | 平均地标误差 / mm |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Windows · RTX 4060 Ti + i5-14400F / 16 | CUDA FP32 | **7.43** | **70.54×** | 0.6644 | 1.435 |
-| Windows · RTX 4060 Ti + i5-14400F / 16 | CPU FP32 | 76.29 | 6.87× | 0.6644 | 1.435 |
-| Windows · RTX 4060 Ti + i5-14400F / 16 | CPU FP64 | 93.88 | 5.71× | 0.6644 | 1.434 |
+| Windows · RTX 4060 Ti + i5-14400F / 16 | CUDA FP32 | **6.10** | **86.0×** | — | — |
+| Windows · RTX 4060 Ti + i5-14400F / 16 | CPU FP32 | 63.39 | 8.27× | — | — |
+| Windows · RTX 4060 Ti + i5-14400F / 16 | CPU FP64 | 67.76 | 7.92× | — | — |
 | Windows · RTX 4060 Ti + i5-14400F / 16 | 官方 ANTs FP32 | 524.23 | — | 0.6644 | 1.435 |
 | Windows · RTX 4060 Ti + i5-14400F / 16 | 官方 ANTs FP64 | 536.38 | — | 0.6639 | 1.434 |
-| Linux · RTX 2080 Ti + 双路 Xeon / 32 | CUDA FP32 | **8.24** | **40.6×** | 0.6637 | 1.432 |
-| Linux · RTX 2080 Ti + 双路 Xeon / 32 | CPU FP32 | 51.79 | 6.46× | 0.6644 | 1.431 |
-| Linux · RTX 2080 Ti + 双路 Xeon / 32 | CPU FP64 | 85.58 | 4.63× | 0.6644 | 1.434 |
+| Linux · RTX 2080 Ti + 双路 Xeon / 32 | CUDA FP32 | **5.33** | **62.7×** | 0.6644 | 1.434 |
+| Linux · RTX 2080 Ti + 双路 Xeon / 32 | CPU FP32 | 36.54 | 9.15× | 0.6630 | 1.419 |
+| Linux · RTX 2080 Ti + 双路 Xeon / 32 | CPU FP64 | 37.20 | 10.7× | 0.6644 | 1.434 |
 | Linux · RTX 2080 Ti + 双路 Xeon / 32 | 官方 ANTs FP32 | 334.32 | — | 0.6637 | 1.429 |
 | Linux · RTX 2080 Ti + 双路 Xeon / 32 | 官方 ANTs FP64 | 396.34 | — | 0.6639 | 1.434 |
-| macOS · Apple M5 / 10 | Metal FP32 | **15.34** | **33.1×** | 0.6626 | 1.430 |
-| macOS · Apple M5 / 10 | CPU FP32 | 42.57 | 11.9× | 0.6645 | 1.438 |
-| macOS · Apple M5 / 10 | CPU FP64 | 60.44 | 8.37× | 0.6644 | 1.434 |
+| macOS · Apple M5 / 10 | Metal FP32 | **14.28** | **35.5×** | 0.6629 | 1.425 |
+| macOS · Apple M5 / 10 | CPU FP32 | 40.00 | 12.7× | 0.6642 | 1.441 |
+| macOS · Apple M5 / 10 | CPU FP64 | 53.59 | 9.44× | 0.6644 | 1.434 |
 | macOS · Apple M5 / 10 | 官方 ANTs FP32 | 507.48 | — | 0.6644 | 1.432 |
 | macOS · Apple M5 / 10 | 官方 ANTs FP64 | 505.85 | — | 0.6644 | 1.434 |
 
-- **计时说明**：使用已预热的编译缓存，记录完整进程耗时，包含启动、读取、配准、写出以及 Fast ANTs 内置质量检查。Windows 与 Linux 取两次运行中位数，macOS 为单次测量；加速比在同一硬件、相同精度下计算。
-- **质量评估**：所有引擎保存的变换均由同一 CPU FP64 采样器重新应用评估。平均地标误差为 4 组手动标注对应点在配准后的平均距离；前景归一化互相关（NCC）在固定图像前景区域 $\Omega$（强度高于最小值加上 5% 强度范围的体素）上计算：
+- **计时说明**：基于 v0.4.0 在已预热编译缓存下的完整进程耗时，包含启动、图像读取、配准、GPU 同步与回传、结果写出以及 Fast ANTs 内置质量检查。Linux Fast ANTs 数据取两次运行中位数，Windows 与 macOS Fast ANTs CLI 数据为单次暖缓存运行（macOS 后端间穿插冷却）。Linux 若绑定 40 颗物理 Xeon 核心（`--cpu-threads 40`），CPU FP32 与 CPU FP64 耗时可进一步降至 **31.72 s**（10.5×）与 **29.72 s**（13.3×）。加速比均在同一硬件、相同精度下与同机官方 ANTs 基线对比计算。
+- **质量评估**：Linux、macOS v0.4.0 及各平台官方 ANTs 保存的变换均由同一 CPU FP64 采样器重新应用评估。Windows v0.4.0 全部实测均已验证非正 Jacobian 体素数为 0、最小非线性 Jacobian ≥ 0.161、全图 NCC 0.9176–0.9178，且 CUDA 逆一致性 RMS 为 0.0231 mm（Windows v0.4.0 归档未重新导出保存变换的前景 NCC 与地标评估文件，历史 v0.3.0 评估见[测试与质量评估](docs/zh-CN/validation.md#windows-原始-mri-结果)）。平均地标误差为 4 组手动标注对应点在配准后的平均距离；前景归一化互相关（NCC）在固定图像前景区域 $\Omega$（强度高于最小值加上 5% 强度范围的体素）上计算：
 
 ```math
 \mathrm{NCC}_{\Omega} =
@@ -87,20 +87,20 @@ Python 发行包名、导入模块名和命令行入口均为 `fast_ants`（要�
 
 ```bash
 python -m pip wheel . --no-deps -w dist
-python -m pip install ./dist/fast_ants-0.3.0-py3-none-any.whl
+python -m pip install ./dist/fast_ants-0.4.0-py3-none-any.whl
 ```
 
 如需启用 GPU 后端，安装对应的可选依赖：
 
 ```bash
 # Apple Silicon macOS（Metal / MLX）
-python -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl[metal]'
+python -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl[metal]'
 
 # NVIDIA GPU，CUDA 12.x（CuPy）
-python -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl[cuda]'
+python -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl[cuda]'
 
 # NVIDIA GPU，CUDA 13.x（CuPy）
-python -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl[cuda13]'
+python -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl[cuda13]'
 ```
 
 同一环境只需安装与本机 CUDA 版本匹配的一种 CuPy。CPU 后端仅依赖 NumPy、NiBabel 和 Numba，无需安装 GPU 运行库。Windows PowerShell 命令、源码可编辑安装及 conda 环境配置见[安装说明](docs/zh-CN/installation.md)。

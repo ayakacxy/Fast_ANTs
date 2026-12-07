@@ -1,0 +1,39 @@
+{
+  "release_version": "0.4.0",
+  "scope": "Single warm-cache fresh-process CLI timing (startup, imports, NIfTI read, registration, GPU sync, built-in QA, NIfTI gzip level 0 write)",
+  "hardware": {
+    "cpu": "Intel Core i5-14400F",
+    "physical_cores": 10,
+    "logical_cpus": 16,
+    "gpu": "NVIDIA GeForce RTX 4060 Ti",
+    "vram_mib": 8188
+  },
+  "case": {
+    "fixed": "IXI002-Guys-0828-T1.nii.gz",
+    "moving": "IXI012-HH-1211-T1.nii.gz",
+    "preset": "brain-syn"
+  },
+  "results": [
+    {
+      "engine": "cuda_fp32",
+      "threads": 16,
+      "total_process_seconds": 6.096,
+      "nonpositive_jacobian_points": 0,
+      "minimum_nonlinear_jacobian": 0.16124060601892823
+    },
+    {
+      "engine": "cpu_fp32",
+      "threads": 16,
+      "total_process_seconds": 63.39,
+      "nonpositive_jacobian_points": 0,
+      "minimum_nonlinear_jacobian": 0.16100247427091682
+    },
+    {
+      "engine": "cpu_fp64",
+      "threads": 16,
+      "total_process_seconds": 67.757,
+      "nonpositive_jacobian_points": 0,
+      "minimum_nonlinear_jacobian": 0.1704256100010997
+    }
+  ]
+}

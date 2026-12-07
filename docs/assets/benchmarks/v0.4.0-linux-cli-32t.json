@@ -1,0 +1,1130 @@
+{
+  "schema_version": 1,
+  "release_version": "0.4.0",
+  "platform": "linux",
+  "scope": "Warm-cache fresh-process CLI timing (startup, imports, NIfTI read, registration, GPU sync, built-in QA, NIfTI gzip level 0 write) + CPU FP64 saved-output quality assessment",
+  "hardware": {
+    "platform": "Linux-5.0.0-23-generic-x86_64-with-glibc2.31",
+    "machine": "x86_64",
+    "processor": "x86_64",
+    "python": "3.11.17",
+    "packages": {
+      "fast_ants": "0.4.0",
+      "numpy": "2.4.6",
+      "numba": "0.68.0",
+      "llvmlite": "0.50.0",
+      "nibabel": "5.4.2",
+      "tqdm": "4.70.1",
+      "cupy-cuda12x": "14.2.0"
+    },
+    "cpu": "Intel(R) Xeon(R) Gold 6230 CPU @ 2.10GHz",
+    "sockets": 2,
+    "physical_cores": 40,
+    "logical_cpus": 80,
+    "gpu": "NVIDIA GeForce RTX 2080 Ti (11 GiB)"
+  },
+  "case": {
+    "id": "ixi002_to_ixi012",
+    "fixed": "IXI002-Guys-0828-T1.nii.gz",
+    "moving": "IXI012-HH-1211-T1.nii.gz",
+    "preset": "brain-syn",
+    "shape_xyz": [
+      256,
+      256,
+      150
+    ]
+  },
+  "results": [
+    {
+      "engine": "cuda_fp32",
+      "backend": "cuda",
+      "precision": "fp32",
+      "threads": 32,
+      "taskset_cpus": null,
+      "warmup": {
+        "label": "warmup",
+        "threads": 32,
+        "taskset_cpus": null,
+        "total_process_seconds": 5.29776746314019,
+        "inner_load_register_qa_write_seconds": 4.8609593864530325,
+        "package_version": "0.4.0",
+        "gzip_output": {
+          "backend": "pigz",
+          "executable": "/usr/bin/pigz",
+          "version": "pigz 2.4",
+          "compression_level": 0,
+          "compression_threads_per_file": 2
+        },
+        "builtin_quality": {
+          "nonlinear_inverse_consistency": {
+            "forward_after_inverse": {
+              "common_valid_points": 9830400,
+              "total_points": 9830400,
+              "max_l2_mm": 0.4115699778463058,
+              "rms_l2_mm": 0.023660569241863754,
+              "p99_l2_mm": 0.08575805248931977
+            },
+            "inverse_after_forward": {
+              "common_valid_points": 9830400,
+              "total_points": 9830400,
+              "max_l2_mm": 0.4910252046295771,
+              "rms_l2_mm": 0.02196302573205221,
+              "p99_l2_mm": 0.08172689164692548
+            }
+          },
+          "minimum_nonlinear_jacobian": 0.16141253961246999,
+          "nonpositive_jacobian_points": 0,
+          "output_download_seconds_diagnostic_not_benchmark": 0.12334156036376953,
+          "output_qa_seconds_diagnostic_not_benchmark": 0.06415803357958794,
+          "linear_seconds_diagnostic_not_benchmark": 2.446050717495382,
+          "synchronized_pipeline_seconds_diagnostic_not_benchmark": 3.599465283565223,
+          "total_with_download_and_qa_seconds_diagnostic_not_benchmark": 3.7903744373470545,
+          "retained_state_field_bytes": 471859200,
+          "memory_scope": "four retained state fields; not peak process or device memory",
+          "output_data_write_seconds_diagnostic_not_benchmark": 0.18147234339267015
+        }
+      },
+      "repeats": [
+        {
+          "label": "repeat-1",
+          "threads": 32,
+          "taskset_cpus": null,
+          "total_process_seconds": 5.305885159410536,
+          "inner_load_register_qa_write_seconds": 4.836550186388195,
+          "package_version": "0.4.0",
+          "gzip_output": {
+            "backend": "pigz",
+            "executable": "/usr/bin/pigz",
+            "version": "pigz 2.4",
+            "compression_level": 0,
+            "compression_threads_per_file": 2
+          },
+          "builtin_quality": {
+            "nonlinear_inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.40950308447666317,
+                "rms_l2_mm": 0.02366452516844474,
+                "p99_l2_mm": 0.0857741571320001
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.49179542633888385,
+                "rms_l2_mm": 0.02198157253162384,
+                "p99_l2_mm": 0.08179087456391182
+              }
+            },
+            "minimum_nonlinear_jacobian": 0.1610802071789288,
+            "nonpositive_jacobian_points": 0,
+            "output_download_seconds_diagnostic_not_benchmark": 0.12356006726622581,
+            "output_qa_seconds_diagnostic_not_benchmark": 0.06422428786754608,
+            "linear_seconds_diagnostic_not_benchmark": 2.429041875526309,
+            "synchronized_pipeline_seconds_diagnostic_not_benchmark": 3.5969902835786343,
+            "total_with_download_and_qa_seconds_diagnostic_not_benchmark": 3.7880434971302748,
+            "retained_state_field_bytes": 471859200,
+            "memory_scope": "four retained state fields; not peak process or device memory",
+            "output_data_write_seconds_diagnostic_not_benchmark": 0.18965651746839285
+          },
+          "saved_quality": {
+            "foreground_ncc": 0.6644025935489064,
+            "foreground_normalized_mse": 0.013508897187741207,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 1.434943012633276,
+              "rms": 1.866122339185042,
+              "maximum": 3.391326070533044,
+              "per_point": [
+                3.391326070533044,
+                0.31881976106820703,
+                1.3803404601589486,
+                0.6492857587729041
+              ]
+            }
+          },
+          "before_identity": {
+            "foreground_ncc": 0.17135375768910374,
+            "foreground_normalized_mse": 0.03095534437006566,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 21.489476561183917,
+              "rms": 21.611099133934882,
+              "maximum": 25.26853800409598,
+              "per_point": [
+                20.030729132539392,
+                19.363184573815136,
+                25.26853800409598,
+                21.295454534285152
+              ]
+            }
+          },
+          "saved_regularity": {
+            "forward_jacobian_minimum": 0.1610802091793583,
+            "forward_nonpositive_jacobian_points": 0,
+            "inverse_jacobian_minimum": 0.17111322185839067,
+            "inverse_nonpositive_jacobian_points": 0,
+            "min_forward_or_inverse_jacobian": 0.1610802091793583,
+            "total_nonpositive_jacobian_points": 0,
+            "all_finite": true,
+            "inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.409503083667539,
+                "rms_l2_mm": 0.023664524773626353,
+                "p99_l2_mm": 0.08577415559227564
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.49179542630413914,
+                "rms_l2_mm": 0.021981571990385328,
+                "p99_l2_mm": 0.08179086865643155
+              }
+            }
+          }
+        },
+        {
+          "label": "repeat-2",
+          "threads": 32,
+          "taskset_cpus": null,
+          "total_process_seconds": 5.355677242390811,
+          "inner_load_register_qa_write_seconds": 4.9264210583642125,
+          "package_version": "0.4.0",
+          "gzip_output": {
+            "backend": "pigz",
+            "executable": "/usr/bin/pigz",
+            "version": "pigz 2.4",
+            "compression_level": 0,
+            "compression_threads_per_file": 2
+          },
+          "builtin_quality": {
+            "nonlinear_inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4081506098136505,
+                "rms_l2_mm": 0.023641113860994104,
+                "p99_l2_mm": 0.08571130682846989
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.48963556215776777,
+                "rms_l2_mm": 0.021936874098947564,
+                "p99_l2_mm": 0.08158444313965502
+              }
+            },
+            "minimum_nonlinear_jacobian": 0.16108471780488615,
+            "nonpositive_jacobian_points": 0,
+            "output_download_seconds_diagnostic_not_benchmark": 0.12124917935580015,
+            "output_qa_seconds_diagnostic_not_benchmark": 0.06420598458498716,
+            "linear_seconds_diagnostic_not_benchmark": 2.521898051723838,
+            "synchronized_pipeline_seconds_diagnostic_not_benchmark": 3.684851258993149,
+            "total_with_download_and_qa_seconds_diagnostic_not_benchmark": 3.873485676944256,
+            "retained_state_field_bytes": 471859200,
+            "memory_scope": "four retained state fields; not peak process or device memory",
+            "output_data_write_seconds_diagnostic_not_benchmark": 0.19155958853662014
+          },
+          "saved_quality": {
+            "foreground_ncc": 0.6643573382328878,
+            "foreground_normalized_mse": 0.013509749046679618,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 1.4327761878961967,
+              "rms": 1.865366797564911,
+              "maximum": 3.3913689690591364,
+              "per_point": [
+                3.3913689690591364,
+                0.31770158436791446,
+                1.3796254464907753,
+                0.6424087516669601
+              ]
+            }
+          },
+          "before_identity": {
+            "foreground_ncc": 0.17135375768910374,
+            "foreground_normalized_mse": 0.03095534437006566,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 21.489476561183917,
+              "rms": 21.611099133934882,
+              "maximum": 25.26853800409598,
+              "per_point": [
+                20.030729132539392,
+                19.363184573815136,
+                25.26853800409598,
+                21.295454534285152
+              ]
+            }
+          },
+          "saved_regularity": {
+            "forward_jacobian_minimum": 0.1610847198036808,
+            "forward_nonpositive_jacobian_points": 0,
+            "inverse_jacobian_minimum": 0.1718766497871083,
+            "inverse_nonpositive_jacobian_points": 0,
+            "min_forward_or_inverse_jacobian": 0.1610847198036808,
+            "total_nonpositive_jacobian_points": 0,
+            "all_finite": true,
+            "inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4081506089917967,
+                "rms_l2_mm": 0.023641113466083125,
+                "p99_l2_mm": 0.08571130887339759
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4896355621224467,
+                "rms_l2_mm": 0.0219368735592098,
+                "p99_l2_mm": 0.08158444097667626
+              }
+            }
+          }
+        }
+      ],
+      "summary": {
+        "median_process_seconds": 5.330781200900674,
+        "mean_process_seconds": 5.330781200900674,
+        "median_inner_seconds": 4.8814856223762035,
+        "median_foreground_ncc": 0.6643799658908971,
+        "median_landmark_mean_mm": 1.4338596002647364,
+        "minimum_forward_or_inverse_jacobian": 0.1610802091793583,
+        "max_nonpositive_jacobian_points": 0,
+        "max_inverse_consistency_rms_mm": 0.023664524773626353,
+        "official_ants_reference_seconds": 334.32,
+        "speedup_vs_official_ants": 62.7150106898993
+      }
+    },
+    {
+      "engine": "cpu_fp32",
+      "backend": "cpu",
+      "precision": "fp32",
+      "threads": 32,
+      "taskset_cpus": null,
+      "warmup": {
+        "label": "warmup",
+        "threads": 32,
+        "taskset_cpus": null,
+        "total_process_seconds": 38.010667762719095,
+        "inner_load_register_qa_write_seconds": 37.69678263552487,
+        "package_version": "0.4.0",
+        "gzip_output": {
+          "backend": "pigz",
+          "executable": "/usr/bin/pigz",
+          "version": "pigz 2.4",
+          "compression_level": 0,
+          "compression_threads_per_file": 2
+        },
+        "builtin_quality": {
+          "nonlinear_inverse_consistency": {
+            "forward_after_inverse": {
+              "common_valid_points": 9830400,
+              "total_points": 9830400,
+              "max_l2_mm": 0.3851950030301014,
+              "rms_l2_mm": 0.023062576230372854,
+              "p99_l2_mm": 0.08360080783462862
+            },
+            "inverse_after_forward": {
+              "common_valid_points": 9830400,
+              "total_points": 9830400,
+              "max_l2_mm": 0.4794622193954155,
+              "rms_l2_mm": 0.02107003367887635,
+              "p99_l2_mm": 0.07836106443766352
+            }
+          },
+          "minimum_nonlinear_jacobian": 0.16412212637151485,
+          "nonpositive_jacobian_points": 0,
+          "total_seconds_diagnostic_not_benchmark": 11.681988353841007,
+          "peak_retained_state_field_bytes": 471859200,
+          "full_pipeline_seconds_diagnostic_not_benchmark": 36.938497639261186
+        }
+      },
+      "repeats": [
+        {
+          "label": "repeat-1",
+          "threads": 32,
+          "taskset_cpus": null,
+          "total_process_seconds": 35.530955222435296,
+          "inner_load_register_qa_write_seconds": 35.21787204220891,
+          "package_version": "0.4.0",
+          "gzip_output": {
+            "backend": "pigz",
+            "executable": "/usr/bin/pigz",
+            "version": "pigz 2.4",
+            "compression_level": 0,
+            "compression_threads_per_file": 2
+          },
+          "builtin_quality": {
+            "nonlinear_inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.3851950030301014,
+                "rms_l2_mm": 0.023062576230372854,
+                "p99_l2_mm": 0.08360080783462862
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4794622193954155,
+                "rms_l2_mm": 0.02107003367887635,
+                "p99_l2_mm": 0.07836106443766352
+              }
+            },
+            "minimum_nonlinear_jacobian": 0.16412212637151485,
+            "nonpositive_jacobian_points": 0,
+            "total_seconds_diagnostic_not_benchmark": 11.305135958828032,
+            "peak_retained_state_field_bytes": 471859200,
+            "full_pipeline_seconds_diagnostic_not_benchmark": 34.46037879399955
+          },
+          "saved_quality": {
+            "foreground_ncc": 0.6629669216451309,
+            "foreground_normalized_mse": 0.013548984783044263,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 1.4189795335075692,
+              "rms": 1.857777711588854,
+              "maximum": 3.3840575998060545,
+              "per_point": [
+                3.3840575998060545,
+                0.30267803786720837,
+                1.3710675205958114,
+                0.6181149757612028
+              ]
+            }
+          },
+          "before_identity": {
+            "foreground_ncc": 0.17135375768910374,
+            "foreground_normalized_mse": 0.03095534437006566,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 21.489476561183917,
+              "rms": 21.611099133934882,
+              "maximum": 25.26853800409598,
+              "per_point": [
+                20.030729132539392,
+                19.363184573815136,
+                25.26853800409598,
+                21.295454534285152
+              ]
+            }
+          },
+          "saved_regularity": {
+            "forward_jacobian_minimum": 0.1641221283598099,
+            "forward_nonpositive_jacobian_points": 0,
+            "inverse_jacobian_minimum": 0.1785346480492717,
+            "inverse_nonpositive_jacobian_points": 0,
+            "min_forward_or_inverse_jacobian": 0.1641221283598099,
+            "total_nonpositive_jacobian_points": 0,
+            "all_finite": true,
+            "inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.3851949930745652,
+                "rms_l2_mm": 0.02306257584719854,
+                "p99_l2_mm": 0.08360080918891771
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.47946221933543853,
+                "rms_l2_mm": 0.02107003314300544,
+                "p99_l2_mm": 0.0783610481152287
+              }
+            }
+          }
+        },
+        {
+          "label": "repeat-2",
+          "threads": 32,
+          "taskset_cpus": null,
+          "total_process_seconds": 37.55075450986624,
+          "inner_load_register_qa_write_seconds": 37.257204933092,
+          "package_version": "0.4.0",
+          "gzip_output": {
+            "backend": "pigz",
+            "executable": "/usr/bin/pigz",
+            "version": "pigz 2.4",
+            "compression_level": 0,
+            "compression_threads_per_file": 2
+          },
+          "builtin_quality": {
+            "nonlinear_inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.3851950030301014,
+                "rms_l2_mm": 0.023062576230372854,
+                "p99_l2_mm": 0.08360080783462862
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4794622193954155,
+                "rms_l2_mm": 0.02107003367887635,
+                "p99_l2_mm": 0.07836106443766352
+              }
+            },
+            "minimum_nonlinear_jacobian": 0.16412212637151485,
+            "nonpositive_jacobian_points": 0,
+            "total_seconds_diagnostic_not_benchmark": 12.441140551120043,
+            "peak_retained_state_field_bytes": 471859200,
+            "full_pipeline_seconds_diagnostic_not_benchmark": 36.48597935587168
+          },
+          "saved_quality": {
+            "foreground_ncc": 0.6629669216451309,
+            "foreground_normalized_mse": 0.013548984783044263,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 1.4189795335075692,
+              "rms": 1.857777711588854,
+              "maximum": 3.3840575998060545,
+              "per_point": [
+                3.3840575998060545,
+                0.30267803786720837,
+                1.3710675205958114,
+                0.6181149757612028
+              ]
+            }
+          },
+          "before_identity": {
+            "foreground_ncc": 0.17135375768910374,
+            "foreground_normalized_mse": 0.03095534437006566,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 21.489476561183917,
+              "rms": 21.611099133934882,
+              "maximum": 25.26853800409598,
+              "per_point": [
+                20.030729132539392,
+                19.363184573815136,
+                25.26853800409598,
+                21.295454534285152
+              ]
+            }
+          },
+          "saved_regularity": {
+            "forward_jacobian_minimum": 0.1641221283598099,
+            "forward_nonpositive_jacobian_points": 0,
+            "inverse_jacobian_minimum": 0.1785346480492717,
+            "inverse_nonpositive_jacobian_points": 0,
+            "min_forward_or_inverse_jacobian": 0.1641221283598099,
+            "total_nonpositive_jacobian_points": 0,
+            "all_finite": true,
+            "inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.3851949930745652,
+                "rms_l2_mm": 0.02306257584719854,
+                "p99_l2_mm": 0.08360080918891771
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.47946221933543853,
+                "rms_l2_mm": 0.02107003314300544,
+                "p99_l2_mm": 0.0783610481152287
+              }
+            }
+          }
+        }
+      ],
+      "summary": {
+        "median_process_seconds": 36.54085486615077,
+        "mean_process_seconds": 36.54085486615077,
+        "median_inner_seconds": 36.237538487650454,
+        "median_foreground_ncc": 0.6629669216451309,
+        "median_landmark_mean_mm": 1.4189795335075692,
+        "minimum_forward_or_inverse_jacobian": 0.1641221283598099,
+        "max_nonpositive_jacobian_points": 0,
+        "max_inverse_consistency_rms_mm": 0.02306257584719854,
+        "official_ants_reference_seconds": 334.32,
+        "speedup_vs_official_ants": 9.149211238341712
+      }
+    },
+    {
+      "engine": "cpu_fp64",
+      "backend": "cpu",
+      "precision": "fp64",
+      "threads": 32,
+      "taskset_cpus": null,
+      "warmup": {
+        "label": "warmup",
+        "threads": 32,
+        "taskset_cpus": null,
+        "total_process_seconds": 37.217202951200306,
+        "inner_load_register_qa_write_seconds": 36.89433996845037,
+        "package_version": "0.4.0",
+        "gzip_output": {
+          "backend": "pigz",
+          "executable": "/usr/bin/pigz",
+          "version": "pigz 2.4",
+          "compression_level": 0,
+          "compression_threads_per_file": 2
+        },
+        "builtin_quality": {
+          "nonlinear_inverse_consistency": {
+            "forward_after_inverse": {
+              "common_valid_points": 9830400,
+              "total_points": 9830400,
+              "max_l2_mm": 0.44095896903081067,
+              "rms_l2_mm": 0.02347814565518883,
+              "p99_l2_mm": 0.08499377453338047
+            },
+            "inverse_after_forward": {
+              "common_valid_points": 9830400,
+              "total_points": 9830400,
+              "max_l2_mm": 0.4886817927286301,
+              "rms_l2_mm": 0.021594450429651756,
+              "p99_l2_mm": 0.08002876727463536
+            }
+          },
+          "minimum_nonlinear_jacobian": 0.17042561000166315,
+          "nonpositive_jacobian_points": 0,
+          "linear_seconds_diagnostic_not_benchmark": 20.1483135195449,
+          "total_seconds_diagnostic_not_benchmark": 35.758105299435556,
+          "peak_retained_state_field_bytes": 943718400,
+          "memory_scope": "retained four fields only; not peak process RSS"
+        }
+      },
+      "repeats": [
+        {
+          "label": "repeat-1",
+          "threads": 32,
+          "taskset_cpus": null,
+          "total_process_seconds": 36.60277131199837,
+          "inner_load_register_qa_write_seconds": 36.27423750422895,
+          "package_version": "0.4.0",
+          "gzip_output": {
+            "backend": "pigz",
+            "executable": "/usr/bin/pigz",
+            "version": "pigz 2.4",
+            "compression_level": 0,
+            "compression_threads_per_file": 2
+          },
+          "builtin_quality": {
+            "nonlinear_inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.44095896903081067,
+                "rms_l2_mm": 0.02347814565518883,
+                "p99_l2_mm": 0.08499377453338047
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4886817927286301,
+                "rms_l2_mm": 0.021594450429651756,
+                "p99_l2_mm": 0.08002876727463536
+              }
+            },
+            "minimum_nonlinear_jacobian": 0.17042561000166315,
+            "nonpositive_jacobian_points": 0,
+            "linear_seconds_diagnostic_not_benchmark": 19.510705837979913,
+            "total_seconds_diagnostic_not_benchmark": 35.1426486633718,
+            "peak_retained_state_field_bytes": 943718400,
+            "memory_scope": "retained four fields only; not peak process RSS"
+          },
+          "saved_quality": {
+            "foreground_ncc": 0.6644173042330996,
+            "foreground_normalized_mse": 0.013518988059424055,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 1.4344569056995136,
+              "rms": 1.858588681472615,
+              "maximum": 3.3590008253665378,
+              "per_point": [
+                3.3590008253665378,
+                0.23095152317941872,
+                1.3693173079301828,
+                0.7785579663219148
+              ]
+            }
+          },
+          "before_identity": {
+            "foreground_ncc": 0.17135375768910374,
+            "foreground_normalized_mse": 0.03095534437006566,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 21.489476561183917,
+              "rms": 21.611099133934882,
+              "maximum": 25.26853800409598,
+              "per_point": [
+                20.030729132539392,
+                19.363184573815136,
+                25.26853800409598,
+                21.295454534285152
+              ]
+            }
+          },
+          "saved_regularity": {
+            "forward_jacobian_minimum": 0.17042561201209108,
+            "forward_nonpositive_jacobian_points": 0,
+            "inverse_jacobian_minimum": 0.16180418795833693,
+            "inverse_nonpositive_jacobian_points": 0,
+            "min_forward_or_inverse_jacobian": 0.16180418795833693,
+            "total_nonpositive_jacobian_points": 0,
+            "all_finite": true,
+            "inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4409589682922277,
+                "rms_l2_mm": 0.023478145257890732,
+                "p99_l2_mm": 0.08499376957486125
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4886817926746853,
+                "rms_l2_mm": 0.021594449837577863,
+                "p99_l2_mm": 0.08002876542878133
+              }
+            }
+          }
+        },
+        {
+          "label": "repeat-2",
+          "threads": 32,
+          "taskset_cpus": null,
+          "total_process_seconds": 37.805189322680235,
+          "inner_load_register_qa_write_seconds": 37.49711531214416,
+          "package_version": "0.4.0",
+          "gzip_output": {
+            "backend": "pigz",
+            "executable": "/usr/bin/pigz",
+            "version": "pigz 2.4",
+            "compression_level": 0,
+            "compression_threads_per_file": 2
+          },
+          "builtin_quality": {
+            "nonlinear_inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.44095896903081067,
+                "rms_l2_mm": 0.02347814565518883,
+                "p99_l2_mm": 0.08499377453338047
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4886817927286301,
+                "rms_l2_mm": 0.021594450429651756,
+                "p99_l2_mm": 0.08002876727463536
+              }
+            },
+            "minimum_nonlinear_jacobian": 0.17042561000166315,
+            "nonpositive_jacobian_points": 0,
+            "linear_seconds_diagnostic_not_benchmark": 20.83591804187745,
+            "total_seconds_diagnostic_not_benchmark": 36.29934745654464,
+            "peak_retained_state_field_bytes": 943718400,
+            "memory_scope": "retained four fields only; not peak process RSS"
+          },
+          "saved_quality": {
+            "foreground_ncc": 0.6644173042330996,
+            "foreground_normalized_mse": 0.013518988059424055,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 1.4344569056995136,
+              "rms": 1.858588681472615,
+              "maximum": 3.3590008253665378,
+              "per_point": [
+                3.3590008253665378,
+                0.23095152317941872,
+                1.3693173079301828,
+                0.7785579663219148
+              ]
+            }
+          },
+          "before_identity": {
+            "foreground_ncc": 0.17135375768910374,
+            "foreground_normalized_mse": 0.03095534437006566,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 21.489476561183917,
+              "rms": 21.611099133934882,
+              "maximum": 25.26853800409598,
+              "per_point": [
+                20.030729132539392,
+                19.363184573815136,
+                25.26853800409598,
+                21.295454534285152
+              ]
+            }
+          },
+          "saved_regularity": {
+            "forward_jacobian_minimum": 0.17042561201209108,
+            "forward_nonpositive_jacobian_points": 0,
+            "inverse_jacobian_minimum": 0.16180418795833693,
+            "inverse_nonpositive_jacobian_points": 0,
+            "min_forward_or_inverse_jacobian": 0.16180418795833693,
+            "total_nonpositive_jacobian_points": 0,
+            "all_finite": true,
+            "inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4409589682922277,
+                "rms_l2_mm": 0.023478145257890732,
+                "p99_l2_mm": 0.08499376957486125
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4886817926746853,
+                "rms_l2_mm": 0.021594449837577863,
+                "p99_l2_mm": 0.08002876542878133
+              }
+            }
+          }
+        }
+      ],
+      "summary": {
+        "median_process_seconds": 37.2039803173393,
+        "mean_process_seconds": 37.2039803173393,
+        "median_inner_seconds": 36.885676408186555,
+        "median_foreground_ncc": 0.6644173042330996,
+        "median_landmark_mean_mm": 1.4344569056995136,
+        "minimum_forward_or_inverse_jacobian": 0.16180418795833693,
+        "max_nonpositive_jacobian_points": 0,
+        "max_inverse_consistency_rms_mm": 0.023478145257890732,
+        "official_ants_reference_seconds": 396.34,
+        "speedup_vs_official_ants": 10.653161210691255
+      }
+    },
+    {
+      "engine": "cpu_fp32",
+      "backend": "cpu",
+      "precision": "fp32",
+      "threads": 40,
+      "taskset_cpus": "0-39",
+      "warmup": {
+        "label": "warmup",
+        "threads": 40,
+        "taskset_cpus": "0-39",
+        "total_process_seconds": 30.2125785080716,
+        "inner_load_register_qa_write_seconds": 29.93602282833308,
+        "package_version": "0.4.0",
+        "gzip_output": {
+          "backend": "pigz",
+          "executable": "/usr/bin/pigz",
+          "version": "pigz 2.4",
+          "compression_level": 0,
+          "compression_threads_per_file": 2
+        },
+        "builtin_quality": {
+          "nonlinear_inverse_consistency": {
+            "forward_after_inverse": {
+              "common_valid_points": 9830400,
+              "total_points": 9830400,
+              "max_l2_mm": 0.4084532436112381,
+              "rms_l2_mm": 0.02423365929134315,
+              "p99_l2_mm": 0.08776140777977193
+            },
+            "inverse_after_forward": {
+              "common_valid_points": 9830400,
+              "total_points": 9830400,
+              "max_l2_mm": 0.4972559481246245,
+              "rms_l2_mm": 0.02180026918696447,
+              "p99_l2_mm": 0.08148750696552211
+            }
+          },
+          "minimum_nonlinear_jacobian": 0.16098548363444334,
+          "nonpositive_jacobian_points": 0,
+          "total_seconds_diagnostic_not_benchmark": 10.238144386559725,
+          "peak_retained_state_field_bytes": 471859200,
+          "full_pipeline_seconds_diagnostic_not_benchmark": 29.18961144797504
+        }
+      },
+      "repeats": [
+        {
+          "label": "repeat-1",
+          "threads": 40,
+          "taskset_cpus": "0-39",
+          "total_process_seconds": 31.716656705364585,
+          "inner_load_register_qa_write_seconds": 31.41377543937415,
+          "package_version": "0.4.0",
+          "gzip_output": {
+            "backend": "pigz",
+            "executable": "/usr/bin/pigz",
+            "version": "pigz 2.4",
+            "compression_level": 0,
+            "compression_threads_per_file": 2
+          },
+          "builtin_quality": {
+            "nonlinear_inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4084532436112381,
+                "rms_l2_mm": 0.02423365929134315,
+                "p99_l2_mm": 0.08776140777977193
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4972559481246245,
+                "rms_l2_mm": 0.02180026918696447,
+                "p99_l2_mm": 0.08148750696552211
+              }
+            },
+            "minimum_nonlinear_jacobian": 0.16098548363444334,
+            "nonpositive_jacobian_points": 0,
+            "total_seconds_diagnostic_not_benchmark": 10.652921684086323,
+            "peak_retained_state_field_bytes": 471859200,
+            "full_pipeline_seconds_diagnostic_not_benchmark": 30.64343606866896
+          },
+          "saved_quality": {
+            "foreground_ncc": 0.6643855957495367,
+            "foreground_normalized_mse": 0.013512219267032369,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 1.441678988321363,
+              "rms": 1.8716548432065072,
+              "maximum": 3.402263822925646,
+              "per_point": [
+                3.402263822925646,
+                0.3237671021452355,
+                1.3738573362744708,
+                0.6668276919400998
+              ]
+            }
+          },
+          "before_identity": {
+            "foreground_ncc": 0.17135375768910374,
+            "foreground_normalized_mse": 0.03095534437006566,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 21.489476561183917,
+              "rms": 21.611099133934882,
+              "maximum": 25.26853800409598,
+              "per_point": [
+                20.030729132539392,
+                19.363184573815136,
+                25.26853800409598,
+                21.295454534285152
+              ]
+            }
+          },
+          "saved_regularity": {
+            "forward_jacobian_minimum": 0.16098548564144213,
+            "forward_nonpositive_jacobian_points": 0,
+            "inverse_jacobian_minimum": 0.16823687872320203,
+            "inverse_nonpositive_jacobian_points": 0,
+            "min_forward_or_inverse_jacobian": 0.16098548564144213,
+            "total_nonpositive_jacobian_points": 0,
+            "all_finite": true,
+            "inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4084532340345951,
+                "rms_l2_mm": 0.02423365886853292,
+                "p99_l2_mm": 0.0877614149849097
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4972559480850204,
+                "rms_l2_mm": 0.021800268589311705,
+                "p99_l2_mm": 0.08148750693633082
+              }
+            }
+          }
+        }
+      ],
+      "summary": {
+        "median_process_seconds": 31.716656705364585,
+        "mean_process_seconds": 31.716656705364585,
+        "median_inner_seconds": 31.41377543937415,
+        "median_foreground_ncc": 0.6643855957495367,
+        "median_landmark_mean_mm": 1.441678988321363,
+        "minimum_forward_or_inverse_jacobian": 0.16098548564144213,
+        "max_nonpositive_jacobian_points": 0,
+        "max_inverse_consistency_rms_mm": 0.02423365886853292,
+        "official_ants_reference_seconds": 334.32,
+        "speedup_vs_official_ants": 10.540833578573645
+      }
+    },
+    {
+      "engine": "cpu_fp64",
+      "backend": "cpu",
+      "precision": "fp64",
+      "threads": 40,
+      "taskset_cpus": "0-39",
+      "warmup": {
+        "label": "warmup",
+        "threads": 40,
+        "taskset_cpus": "0-39",
+        "total_process_seconds": 29.460846009664237,
+        "inner_load_register_qa_write_seconds": 29.165158066898584,
+        "package_version": "0.4.0",
+        "gzip_output": {
+          "backend": "pigz",
+          "executable": "/usr/bin/pigz",
+          "version": "pigz 2.4",
+          "compression_level": 0,
+          "compression_threads_per_file": 2
+        },
+        "builtin_quality": {
+          "nonlinear_inverse_consistency": {
+            "forward_after_inverse": {
+              "common_valid_points": 9830400,
+              "total_points": 9830400,
+              "max_l2_mm": 0.44095896902930815,
+              "rms_l2_mm": 0.023478145655183306,
+              "p99_l2_mm": 0.08499377453341234
+            },
+            "inverse_after_forward": {
+              "common_valid_points": 9830400,
+              "total_points": 9830400,
+              "max_l2_mm": 0.48868179272693407,
+              "rms_l2_mm": 0.021594450429645622,
+              "p99_l2_mm": 0.08002876727438021
+            }
+          },
+          "minimum_nonlinear_jacobian": 0.17042561000178924,
+          "nonpositive_jacobian_points": 0,
+          "linear_seconds_diagnostic_not_benchmark": 14.712584068067372,
+          "total_seconds_diagnostic_not_benchmark": 28.037221118807793,
+          "peak_retained_state_field_bytes": 943718400,
+          "memory_scope": "retained four fields only; not peak process RSS"
+        }
+      },
+      "repeats": [
+        {
+          "label": "repeat-1",
+          "threads": 40,
+          "taskset_cpus": "0-39",
+          "total_process_seconds": 29.720339712686837,
+          "inner_load_register_qa_write_seconds": 29.400668502785265,
+          "package_version": "0.4.0",
+          "gzip_output": {
+            "backend": "pigz",
+            "executable": "/usr/bin/pigz",
+            "version": "pigz 2.4",
+            "compression_level": 0,
+            "compression_threads_per_file": 2
+          },
+          "builtin_quality": {
+            "nonlinear_inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.44095896902930815,
+                "rms_l2_mm": 0.023478145655183306,
+                "p99_l2_mm": 0.08499377453341234
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.48868179272693407,
+                "rms_l2_mm": 0.021594450429645622,
+                "p99_l2_mm": 0.08002876727438021
+              }
+            },
+            "minimum_nonlinear_jacobian": 0.17042561000178924,
+            "nonpositive_jacobian_points": 0,
+            "linear_seconds_diagnostic_not_benchmark": 14.23931856546551,
+            "total_seconds_diagnostic_not_benchmark": 28.223876118659973,
+            "peak_retained_state_field_bytes": 943718400,
+            "memory_scope": "retained four fields only; not peak process RSS"
+          },
+          "saved_quality": {
+            "foreground_ncc": 0.664417304233098,
+            "foreground_normalized_mse": 0.013518988059424005,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 1.4344569056994574,
+              "rms": 1.8585886814721957,
+              "maximum": 3.3590008253656984,
+              "per_point": [
+                3.3590008253656984,
+                0.23095152318009582,
+                1.3693173079294958,
+                0.7785579663225392
+              ]
+            }
+          },
+          "before_identity": {
+            "foreground_ncc": 0.17135375768910374,
+            "foreground_normalized_mse": 0.03095534437006566,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 21.489476561183917,
+              "rms": 21.611099133934882,
+              "maximum": 25.26853800409598,
+              "per_point": [
+                20.030729132539392,
+                19.363184573815136,
+                25.26853800409598,
+                21.295454534285152
+              ]
+            }
+          },
+          "saved_regularity": {
+            "forward_jacobian_minimum": 0.17042561201221715,
+            "forward_nonpositive_jacobian_points": 0,
+            "inverse_jacobian_minimum": 0.16180418795842655,
+            "inverse_nonpositive_jacobian_points": 0,
+            "min_forward_or_inverse_jacobian": 0.16180418795842655,
+            "total_nonpositive_jacobian_points": 0,
+            "all_finite": true,
+            "inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4409589682907251,
+                "rms_l2_mm": 0.02347814525788524,
+                "p99_l2_mm": 0.08499376957491998
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.48868179267298933,
+                "rms_l2_mm": 0.021594449837571708,
+                "p99_l2_mm": 0.0800287654285347
+              }
+            }
+          }
+        }
+      ],
+      "summary": {
+        "median_process_seconds": 29.720339712686837,
+        "mean_process_seconds": 29.720339712686837,
+        "median_inner_seconds": 29.400668502785265,
+        "median_foreground_ncc": 0.664417304233098,
+        "median_landmark_mean_mm": 1.4344569056994574,
+        "minimum_forward_or_inverse_jacobian": 0.16180418795842655,
+        "max_nonpositive_jacobian_points": 0,
+        "max_inverse_consistency_rms_mm": 0.02347814525788524,
+        "official_ants_reference_seconds": 396.34,
+        "speedup_vs_official_ants": 13.335648375203894
+      }
+    }
+  ]
+}

@@ -13,7 +13,7 @@
 
 ## 安装 wheel
 
-可直接从 [GitHub Releases](https://github.com/ayakacxy/Fast_ANTs/releases) 下载预构建的 wheel，或在项目根目录自行构建 v0.3.0 wheel。
+可直接从 [GitHub Releases](https://github.com/ayakacxy/Fast_ANTs/releases) 下载预构建的 wheel，或在项目根目录自行构建 v0.4.0 wheel。
 
 如需启用 GPU 加速，安装对应的可选依赖：
 
@@ -32,7 +32,7 @@ CPU 同时支持 FP64 与 FP32；Metal 与 CUDA 在 FP32 下执行配准，其�
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip wheel . --no-deps -w dist
-.\.venv\Scripts\python.exe -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl'
+.\.venv\Scripts\python.exe -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl'
 .\.venv\Scripts\fast_ants.exe --version
 .\.venv\Scripts\fast_ants.exe register fixed.nii.gz moving.nii.gz --output registration-cpu --backend cpu --precision fp64 --preset brain-syn --cpu-threads 16
 ```
@@ -40,7 +40,7 @@ python -m venv .venv
 在同一环境中补充 CUDA 13.x 支持：
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl[cuda13]'
+.\.venv\Scripts\python.exe -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl[cuda13]'
 ```
 
 Numba 和 CUDA 内核会在首次运行时编译并缓存，后续运行可直接复用；冷启动与缓存运行耗时见 [Windows 性能测试](performance.md#windows-cuda-与-cpu16-线程)。
@@ -53,11 +53,11 @@ Numba 和 CUDA 内核会在首次运行时编译并缓存，后续运行可直�
 python -m venv .venv
 source .venv/bin/activate
 python -m pip wheel . --no-deps -w dist
-python -m pip install ./dist/fast_ants-0.3.0-py3-none-any.whl
+python -m pip install ./dist/fast_ants-0.4.0-py3-none-any.whl
 fast_ants --version
 ```
 
-启用 GPU 时在 wheel 文件名后加上对应的可选依赖即可，例如 Apple Silicon macOS 使用 `fast_ants-0.3.0-py3-none-any.whl[metal]`。
+启用 GPU 时在 wheel 文件名后加上对应的可选依赖即可，例如 Apple Silicon macOS 使用 `fast_ants-0.4.0-py3-none-any.whl[metal]`。
 
 ## 从源码安装
 

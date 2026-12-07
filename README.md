@@ -4,7 +4,7 @@
 
 **An accelerated Python implementation of ANTs registration algorithms.**
 
-[![Version: 0.3.0](https://img.shields.io/badge/Version-0.3.0-5D5FEF)](docs/en/changelog.md)
+[![Version: 0.4.0](https://img.shields.io/badge/Version-0.4.0-5D5FEF)](docs/en/changelog.md)
 [![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-blue)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![CPU: Numba](https://img.shields.io/badge/CPU-Numba-00A3E0)](docs/en/optimizations.md)
@@ -26,24 +26,24 @@ End-to-end registration of the same 256×256×150 T1 MRI pair (`brain-syn` prese
 
 | OS · Hardware / threads | Backend | Time / s | Speedup | Foreground NCC | Mean landmark error / mm |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Windows · RTX 4060 Ti + i5-14400F / 16 | CUDA FP32 | **7.43** | **70.54×** | 0.6644 | 1.435 |
-| Windows · RTX 4060 Ti + i5-14400F / 16 | CPU FP32 | 76.29 | 6.87× | 0.6644 | 1.435 |
-| Windows · RTX 4060 Ti + i5-14400F / 16 | CPU FP64 | 93.88 | 5.71× | 0.6644 | 1.434 |
+| Windows · RTX 4060 Ti + i5-14400F / 16 | CUDA FP32 | **6.10** | **86.0×** | — | — |
+| Windows · RTX 4060 Ti + i5-14400F / 16 | CPU FP32 | 63.39 | 8.27× | — | — |
+| Windows · RTX 4060 Ti + i5-14400F / 16 | CPU FP64 | 67.76 | 7.92× | — | — |
 | Windows · RTX 4060 Ti + i5-14400F / 16 | Official ANTs FP32 | 524.23 | — | 0.6644 | 1.435 |
 | Windows · RTX 4060 Ti + i5-14400F / 16 | Official ANTs FP64 | 536.38 | — | 0.6639 | 1.434 |
-| Linux · RTX 2080 Ti + dual Xeon / 32 | CUDA FP32 | **8.24** | **40.6×** | 0.6637 | 1.432 |
-| Linux · RTX 2080 Ti + dual Xeon / 32 | CPU FP32 | 51.79 | 6.46× | 0.6644 | 1.431 |
-| Linux · RTX 2080 Ti + dual Xeon / 32 | CPU FP64 | 85.58 | 4.63× | 0.6644 | 1.434 |
+| Linux · RTX 2080 Ti + dual Xeon / 32 | CUDA FP32 | **5.33** | **62.7×** | 0.6644 | 1.434 |
+| Linux · RTX 2080 Ti + dual Xeon / 32 | CPU FP32 | 36.54 | 9.15× | 0.6630 | 1.419 |
+| Linux · RTX 2080 Ti + dual Xeon / 32 | CPU FP64 | 37.20 | 10.7× | 0.6644 | 1.434 |
 | Linux · RTX 2080 Ti + dual Xeon / 32 | Official ANTs FP32 | 334.32 | — | 0.6637 | 1.429 |
 | Linux · RTX 2080 Ti + dual Xeon / 32 | Official ANTs FP64 | 396.34 | — | 0.6639 | 1.434 |
-| macOS · Apple M5 / 10 | Metal FP32 | **15.34** | **33.1×** | 0.6626 | 1.430 |
-| macOS · Apple M5 / 10 | CPU FP32 | 42.57 | 11.9× | 0.6645 | 1.438 |
-| macOS · Apple M5 / 10 | CPU FP64 | 60.44 | 8.37× | 0.6644 | 1.434 |
+| macOS · Apple M5 / 10 | Metal FP32 | **14.28** | **35.5×** | 0.6629 | 1.425 |
+| macOS · Apple M5 / 10 | CPU FP32 | 40.00 | 12.7× | 0.6642 | 1.441 |
+| macOS · Apple M5 / 10 | CPU FP64 | 53.59 | 9.44× | 0.6644 | 1.434 |
 | macOS · Apple M5 / 10 | Official ANTs FP32 | 507.48 | — | 0.6644 | 1.432 |
 | macOS · Apple M5 / 10 | Official ANTs FP64 | 505.85 | — | 0.6644 | 1.434 |
 
-- **Timing scope**: full process wall-clock time with warm compilation caches, including startup, image loading, registration, output writing, and Fast ANTs' built-in quality checks. Windows and Linux values are medians of two runs; macOS values are single runs. Each speedup compares matching precision on the same machine.
-- **Quality evaluation**: saved transforms from every engine are reapplied through the same CPU FP64 sampler. Mean landmark error is the average post-registration distance across four manually marked corresponding points. Foreground normalized cross-correlation (NCC) is computed over fixed-image voxels $\Omega$ above the minimum intensity plus 5% of the intensity range:
+- **Timing scope**: full process wall-clock time for v0.4.0 with warm compilation caches, including startup, image loading, registration, GPU synchronization and downloads, output writing, and Fast ANTs' built-in quality checks. Linux Fast ANTs values are medians of two runs; Windows and macOS Fast ANTs CLI values are single warm-cache runs (with inter-backend cooldown on macOS). With all 40 physical Xeon cores pinned on Linux (`--cpu-threads 40`), CPU FP32 and CPU FP64 finish in **31.72 s** (10.5×) and **29.72 s** (13.3×). Each speedup compares matching precision against the official ANTs baseline recorded on the same machine.
+- **Quality evaluation**: saved transforms from Linux and macOS v0.4.0 runs and official ANTs baselines are reapplied through the same CPU FP64 sampler. All Windows v0.4.0 runs verified zero nonpositive Jacobian voxels, minimum nonlinear Jacobian ≥ 0.161, whole-volume NCC 0.9176–0.9178, and CUDA inverse-consistency RMS 0.0231 mm (saved-transform foreground NCC and landmark re-evaluation for Windows were not re-exported in v0.4.0 and remain at v0.3.0 reference levels in [Testing and quality assessment](docs/en/validation.md#native-windows-mri-results)). Mean landmark error is the average post-registration distance across four manually marked corresponding points. Foreground normalized cross-correlation (NCC) is computed over fixed-image voxels $\Omega$ above the minimum intensity plus 5% of the intensity range:
 
 ```math
 \mathrm{NCC}_{\Omega} =
@@ -87,20 +87,20 @@ The Python package, import module, and CLI command are all named `fast_ants` (re
 
 ```bash
 python -m pip wheel . --no-deps -w dist
-python -m pip install ./dist/fast_ants-0.3.0-py3-none-any.whl
+python -m pip install ./dist/fast_ants-0.4.0-py3-none-any.whl
 ```
 
 Install an optional extra to enable GPU acceleration:
 
 ```bash
 # Apple Silicon macOS (Metal via MLX)
-python -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl[metal]'
+python -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl[metal]'
 
 # NVIDIA GPU with CUDA 12.x (CuPy)
-python -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl[cuda]'
+python -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl[cuda]'
 
 # NVIDIA GPU with CUDA 13.x (CuPy)
-python -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl[cuda13]'
+python -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl[cuda13]'
 ```
 
 Install the single CuPy variant matching your CUDA runtime. CPU execution requires only NumPy, NiBabel, and Numba, without any GPU libraries. See [Installation](docs/en/installation.md) for Windows PowerShell commands, editable source installs, and conda environments.

@@ -1,0 +1,242 @@
+{
+  "hardware": {
+    "os": "Windows 10 (AMD64)",
+    "python": "3.11.14",
+    "processor": "Intel64 Family 6 Model 191 Stepping 2, GenuineIntel",
+    "logical_cpus": 16,
+    "numba_threads": 10,
+    "numpy": "2.3.0",
+    "numba": "0.64.0",
+    "cupy": "14.2.0",
+    "cuda_gpu": "NVIDIA GeForce RTX 4060 Ti",
+    "cuda_vram_mb": 8188
+  },
+  "results": [
+    {
+      "mode": "cpu32",
+      "threads": 10,
+      "call1_seconds": 66.486,
+      "warm_seconds": 68.682,
+      "ncc": 0.917725,
+      "nonpositive_jacobian_points": 0,
+      "minimum_nonlinear_jacobian": 0.163054,
+      "inverse_consistency": {
+        "forward_after_inverse": {
+          "common_valid_points": 9830400,
+          "total_points": 9830400,
+          "max_l2_mm": 0.35596880528307717,
+          "rms_l2_mm": 0.02322638125717316,
+          "p99_l2_mm": 0.08458440218667442
+        },
+        "inverse_after_forward": {
+          "common_valid_points": 9830400,
+          "total_points": 9830400,
+          "max_l2_mm": 0.47059672315932044,
+          "rms_l2_mm": 0.02139599176017305,
+          "p99_l2_mm": 0.07887186993174936
+        }
+      },
+      "stages": [
+        {
+          "kind": "Rigid",
+          "level": 0,
+          "iters": 25,
+          "seconds": 0.4751
+        },
+        {
+          "kind": "Rigid",
+          "level": 1,
+          "iters": 45,
+          "seconds": 0.9711
+        },
+        {
+          "kind": "Rigid",
+          "level": 2,
+          "iters": 34,
+          "seconds": 2.9202
+        },
+        {
+          "kind": "Rigid",
+          "level": 3,
+          "iters": 32,
+          "seconds": 17.2522
+        },
+        {
+          "kind": "Affine",
+          "level": 0,
+          "iters": 30,
+          "seconds": 0.1855
+        },
+        {
+          "kind": "Affine",
+          "level": 1,
+          "iters": 32,
+          "seconds": 0.5241
+        },
+        {
+          "kind": "Affine",
+          "level": 2,
+          "iters": 32,
+          "seconds": 2.5279
+        },
+        {
+          "kind": "Affine",
+          "level": 3,
+          "iters": 33,
+          "seconds": 18.0045
+        },
+        {
+          "kind": "SyN",
+          "level": 0,
+          "iters": 23,
+          "seconds": 0.1236
+        },
+        {
+          "kind": "SyN",
+          "level": 1,
+          "iters": 60,
+          "seconds": 1.1159
+        },
+        {
+          "kind": "SyN",
+          "level": 2,
+          "iters": 50,
+          "seconds": 5.9126
+        },
+        {
+          "kind": "SyN",
+          "level": 3,
+          "iters": 20,
+          "seconds": 17.9316
+        }
+      ],
+      "micro_ms": {
+        "val": {
+          "min_ms": 56.89,
+          "median_ms": 58.65
+        },
+        "rig_der": {
+          "min_ms": 197.01,
+          "median_ms": 206.48
+        },
+        "aff_der": {
+          "min_ms": 218.07,
+          "median_ms": 224.35
+        },
+        "cc_pair": {
+          "min_ms": 116.09,
+          "median_ms": 121.33
+        }
+      }
+    },
+    {
+      "mode": "cpu64",
+      "threads": 10,
+      "call1_seconds": 64.656,
+      "warm_seconds": 66.966,
+      "ncc": 0.917612,
+      "nonpositive_jacobian_points": 0,
+      "minimum_nonlinear_jacobian": 0.161842,
+      "inverse_consistency": {
+        "forward_after_inverse": {
+          "common_valid_points": 9830400,
+          "total_points": 9830400,
+          "max_l2_mm": 0.3885262684939706,
+          "rms_l2_mm": 0.02313968503176332,
+          "p99_l2_mm": 0.08392613578698456
+        },
+        "inverse_after_forward": {
+          "common_valid_points": 9830400,
+          "total_points": 9830400,
+          "max_l2_mm": 0.4153364443619106,
+          "rms_l2_mm": 0.021198337536203718,
+          "p99_l2_mm": 0.07847688417997468
+        }
+      },
+      "stages": [
+        {
+          "kind": "Rigid",
+          "level": 0,
+          "iters": 42
+        },
+        {
+          "kind": "Rigid",
+          "level": 1,
+          "iters": 35
+        },
+        {
+          "kind": "Rigid",
+          "level": 2,
+          "iters": 32
+        },
+        {
+          "kind": "Rigid",
+          "level": 3,
+          "iters": 32
+        },
+        {
+          "kind": "Affine",
+          "level": 0,
+          "iters": 23
+        },
+        {
+          "kind": "Affine",
+          "level": 1,
+          "iters": 16
+        },
+        {
+          "kind": "Affine",
+          "level": 2,
+          "iters": 32
+        },
+        {
+          "kind": "Affine",
+          "level": 3,
+          "iters": 29
+        },
+        {
+          "kind": "SyN",
+          "level": 0,
+          "iters": 36,
+          "seconds": 0.2253
+        },
+        {
+          "kind": "SyN",
+          "level": 1,
+          "iters": 70,
+          "seconds": 1.6834
+        },
+        {
+          "kind": "SyN",
+          "level": 2,
+          "iters": 50,
+          "seconds": 7.6876
+        },
+        {
+          "kind": "SyN",
+          "level": 3,
+          "iters": 20,
+          "seconds": 27.3524
+        }
+      ],
+      "micro_ms": {
+        "val": {
+          "min_ms": 38.1,
+          "median_ms": 39.52
+        },
+        "rig_der": {
+          "min_ms": 203.41,
+          "median_ms": 211.91
+        },
+        "aff_der": {
+          "min_ms": 227.21,
+          "median_ms": 231.68
+        },
+        "cc_pair": {
+          "min_ms": 126.48,
+          "median_ms": 143.97
+        }
+      }
+    }
+  ]
+}

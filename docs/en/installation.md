@@ -13,7 +13,7 @@ The distribution, import module, and CLI command are all named `fast_ants`. Offi
 
 ## Install a wheel
 
-Download a prebuilt wheel from [GitHub Releases](https://github.com/ayakacxy/Fast_ANTs/releases), or build the v0.3.0 wheel from the repository root.
+Download a prebuilt wheel from [GitHub Releases](https://github.com/ayakacxy/Fast_ANTs/releases), or build the v0.4.0 wheel from the repository root.
 
 Select an optional extra to enable GPU execution:
 
@@ -32,7 +32,7 @@ Create a virtual environment, build and install the wheel, and run a CPU registr
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip wheel . --no-deps -w dist
-.\.venv\Scripts\python.exe -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl'
+.\.venv\Scripts\python.exe -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl'
 .\.venv\Scripts\fast_ants.exe --version
 .\.venv\Scripts\fast_ants.exe register fixed.nii.gz moving.nii.gz --output registration-cpu --backend cpu --precision fp64 --preset brain-syn --cpu-threads 16
 ```
@@ -40,7 +40,7 @@ python -m venv .venv
 To add CUDA 13.x support in the same environment:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install './dist/fast_ants-0.3.0-py3-none-any.whl[cuda13]'
+.\.venv\Scripts\python.exe -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl[cuda13]'
 ```
 
 Numba and CUDA kernels compile on first use and are cached for subsequent runs; see [Windows performance](performance.md#windows-cuda-and-cpu-16-threads) for cold-start and cached timings.
@@ -53,11 +53,11 @@ For ANTs comparisons, extract the Windows archive from the [ANTs 2.6.5 release](
 python -m venv .venv
 source .venv/bin/activate
 python -m pip wheel . --no-deps -w dist
-python -m pip install ./dist/fast_ants-0.3.0-py3-none-any.whl
+python -m pip install ./dist/fast_ants-0.4.0-py3-none-any.whl
 fast_ants --version
 ```
 
-Append the matching extra from the table above to enable a GPU backend (for example, `fast_ants-0.3.0-py3-none-any.whl[metal]` on Apple Silicon macOS).
+Append the matching extra from the table above to enable a GPU backend (for example, `fast_ants-0.4.0-py3-none-any.whl[metal]` on Apple Silicon macOS).
 
 ## Install from source
 

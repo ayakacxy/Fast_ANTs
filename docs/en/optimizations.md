@@ -115,13 +115,13 @@ The dispatcher enables parallel sampling from 16384 samples when multiple worker
 
 ### CPU FP32: reusable streaming workspace
 
-`ValueWorkspace32` and `DerivativeWorkspace32` use block length `max(4096, ceil(N/128))`, giving at most 128 blocks. Their main partial arrays are `[C,B,B]` for the joint PDF and, for derivative evaluations, `[C,B,B,P]` for derivatives, each with a compensation array. Counts, validity flags, and final PDFs are reused on later evaluations. Public metric results copy the finalized PDFs so that later workspace reuse does not overwrite earlier results.
+`ValueWorkspace32` and `DerivativeWorkspace32` split work across thread-divisible chunk targets (`40`–`80` chunks on typical multi-core CPUs, bounded by max block count `128`). Their main partial arrays are `[C,B,B]` for the joint PDF and, for derivative evaluations, `[C,B,B,P]` for derivatives, each with a compensation array. Counts, validity flags, and final PDFs are reused on later evaluations. Public metric results copy the finalized PDFs so that later workspace reuse does not overwrite earlier results.
 
 Within a block, the kernel maps a sample, interpolates it, computes its gradient and parameter contributions, and immediately adds those contributions to its private PDF. The workspace size depends on $C$, $B$, and $P$, rather than allocating $N\times P$ derivatives.
 
-Dense integer plans map four samples at a time. Support checks and trilinear interpolation share the same axis indices, avoiding repeated floor and clipping operations. Cubic Parzen weights and contiguous derivative channels use four-lane updates; histogram block boundaries and merge order remain fixed.
+Dense integer plans map four samples at a time, using fast floor indexing, `uint8` fixed-bin storage when `B <= 255`, and clamping-free interior trilinear interpolation. Cubic Parzen weights use a single vector division per update (`parzen_add4`), and 6-parameter rigid / 12-parameter affine paths fuse Parzen and derivative accumulation into four-slot SIMD helpers (`derivative_add_slots4_p6` and `derivative_add_slots4_p12`) while preserving scalar block merge order.
 
-For large dense metrics with gradient shifts bounded by one voxel per axis, a cached Boolean image identifies cells whose complete gradient interpolation support is zero. Three separable passes check the clipped `[i-1,i+2]` range on each axis. A marked cell can skip six shifted image interpolations and use a zero gradient. The support is prepared once per unchanged moving image, costs one retained byte per voxel, and uses no intensity threshold. Nonzero regions and unsupported shift geometry use the usual interpolation; unsafe Jacobian arithmetic retains its finite-value checks.
+For large dense metrics with gradient shifts bounded by one voxel per axis, a cached Boolean image identifies cells whose complete gradient interpolation support is zero, activated under a dual gain gate (`zero_frac >= 0.20` and eroded `support_frac >= 0.10`). Three separable passes check the clipped `[i-1,i+2]` range on each axis. A marked cell skips six shifted image interpolations and uses a zero gradient. The support is prepared once per unchanged moving image, costs one retained byte per voxel, and uses no intensity threshold. Nonzero regions and unsupported shift geometry use the usual interpolation; unsafe Jacobian arithmetic retains its finite-value checks.
 
 ### Metal: share samples across parameter channels
 
@@ -178,9 +178,7 @@ flowchart TD
 
 The queue retains at most $W=\min(n_x,2r_x+1)$ summaries per active row. A summary has 7 FP32 statistics and an integer count. Current planes are merged in order with Chan formulas; the implementation does not subtract an outgoing raw variance from a running squared-sum expression.
 
-Contiguous inputs without masks use a separate SIMD path. It computes four neighbouring x planes together and stores seven statistics per plane in `[7,n_x]` row scratch. All planes in that row have the same valid count, so Chan merge fractions and cross weights are calculated once for each window length. The centre traversal then merges planes in the same order as the queue path. This uses $O(Kn_x)$ row scratch rather than full-volume statistic arrays. The SyN driver passes the absence of masks directly, avoiding per-iteration validity-volume initialization. Dispatch does not need to scan a Boolean array to identify unmasked inputs.
-
-Both update directions share the same statistics. The ordinary CPU FP32 path evaluates the required centre gradients directly, avoiding two full `[3,z,y,x]` gradient arrays. CPU FP64 also reuses queued plane statistics and shares unmasked paired traversal.
+Contiguous inputs without masks use dedicated separable paths: `cc_separable.py` (FP32) and `cc_pair.py` (FP64) schedule work over a 2D `(z_slab, y_strip)` grid with thread-independent row-order reduction, hoisted plane counts/scales, clamping-free interior gradient shift coordinates, and 4-way row Kahan accumulation in FP32, avoiding full-volume statistic arrays and preserving deterministic outputs across thread counts. The ordinary CPU FP32 path evaluates required centre gradients directly without two `[3,z,y,x]` gradient arrays.
 
 ### Metal windows and tiles
 
@@ -188,7 +186,7 @@ The short-window path uses 3 passes: x computes centred statistics; y merges gro
 
 This path handles radii 0–4. A separate tiled path loads fixed/moving intensities and validity into threadgroup memory, including the halo around a `16x4x4` output tile; it handles radii up to 2. Both use the general neighbourhood implementation outside their supported radius. Masks and clipped edge windows are included in the statistics.
 
-Source: [CPU FP32 queue](../../src/fast_ants/backends/cpu/fp32/metrics/cc_queue.py), [CPU FP32 unmasked SIMD](../../src/fast_ants/backends/cpu/fp32/metrics/cc_simd.py), [FP64 paired CC](../../src/fast_ants/backends/cpu/fp64/metrics/cc_pair.py), [Metal window passes](../../src/fast_ants/backends/metal/metrics/cc/window.py), [Metal shared-memory tiles](../../src/fast_ants/backends/metal/metrics/cc/tiled.py).
+Source: [CPU FP32 queue](../../src/fast_ants/backends/cpu/fp32/metrics/cc_queue.py), [CPU FP32 separable CC](../../src/fast_ants/backends/cpu/fp32/metrics/cc_separable.py), [CPU FP32 unmasked SIMD](../../src/fast_ants/backends/cpu/fp32/metrics/cc_simd.py), [FP64 paired CC](../../src/fast_ants/backends/cpu/fp64/metrics/cc_pair.py), [Metal window passes](../../src/fast_ants/backends/metal/metrics/cc/window.py), [Metal shared-memory tiles](../../src/fast_ants/backends/metal/metrics/cc/tiled.py).
 
 ## 6. Field filtering, composition, and inversion
 
@@ -283,15 +281,15 @@ Source: [output quality kernels](../../src/fast_ants/quality/output_kernels.py),
 
 ### Device data and Mattes MI
 
-The CUDA backend keeps fitting images and the four SyN state fields in FP32 device arrays, while small geometry matrices, filter coefficients, optimizer updates, and convergence checks remain on the host. Device geometry is cached per registration context, and arrays returned by public functions are independent copies.
+The CUDA backend keeps fitting images and the four SyN state fields in FP32 device arrays, while small geometry matrices, filter coefficients, optimizer updates, and convergence checks remain on the host. Per-level grid metadata and control scratch buffers are cached across iterations, and arrays returned by public functions are independent copies.
 
-Mattes evaluation groups fixed samples by histogram bin. Value-only trials skip gradient and parameter-derivative work. The registration path captures warmed sampling, histogram and finalization kernels in a CUDA Graph, with bounded pinned host buffers for optimizer controls and the result packet. Replay submits the captured operations together and synchronizes before the host consumes the metric and derivative. FP32 atomic histogram accumulation can change reduction order; final registration quality is assessed on saved outputs rather than by bitwise equality.
+Mattes evaluation groups fixed samples by histogram bin. Value-only trials skip gradient and parameter-derivative work. Derivative accumulation uses shared-memory transform matrices, unrolled parameter loops, thread-local zero-hit counters, and dual-gate `zero_support32` masking (including oblique grids). Warmed sampling, histogram, and finalization kernels run concurrently across child streams captured into a CUDA Graph, with bounded pinned host buffers for optimizer controls and the result packet. FP32 atomic histogram accumulation can change reduction order; final registration quality is assessed on saved outputs rather than by bitwise equality.
 
 ### CC, filtering and inverse fields
 
-Local CC computes forward and reverse updates together, reusing neighbourhood work while retaining separate fields. Score reads can be deferred until the host needs a convergence value. Field Gaussian filtering reads native component and voxel storage with adjacent threads writing adjacent voxels; the final pass can combine smoothing with boundary and field mixing.
+For unmasked `radius=2` SyN stages, `_cc_pair_separable_r2` computes separable window statistics in Z-sliding shared memory alongside inline axial or oblique gradients. Field Gaussian filtering uses coalesced X/Z passes plus a shared-memory Y-axis tile kernel (`convolve_field_y_tile`); the final pass combines smoothing with boundary zeroing and small-variance mixing.
 
-Inverse-field solves queue work for the two directions before a shared control read. Each direction keeps its own residual history and stopping decision, and no subsequent iteration is submitted before those decisions. This reduces synchronization without changing the update-then-stop order.
+SyN update scaling and paired inverse-field solves pack both directions into an 8-uint32 device control packet (`syn_scale_pair`) and execute FP64 device scale factors (`scale_factor_device`), `scaled_compose_device`, and packed non-normalized inverse steps (`inverse_step_device_nonorm`) without intermediate SyN host synchronizations. Each inverse direction retains its own residual history and stopping decision before subsequent iterations are submitted.
 
 ### Output quality and writing
 
@@ -299,7 +297,7 @@ CUDA output quality checks read FP32 fields and promote values to native FP64 fo
 
 The shared NIfTI writer defaults to gzip level 0. `FAST_ANTS_GZIP_LEVEL=1` enables compression without changing decoded headers or arrays. When available, pigz uses two workers per file; all output streams are joined before the process returns.
 
-Source: [CUDA runtime](../../src/fast_ants/backends/cuda/runtime.py), [Mattes scheduling](../../src/fast_ants/backends/cuda/metrics/mattes/metric.py), [CC operators](../../src/fast_ants/backends/cuda/metrics/cc/operators.py), [field filtering](../../src/fast_ants/backends/cuda/filtering.py), [inverse scheduling](../../src/fast_ants/backends/cuda/fields/inverse.py), [output quality checks](../../src/fast_ants/backends/cuda/output_quality.py), and [NIfTI writer](../../src/fast_ants/io/nifti.py).
+Source: [CUDA runtime](../../src/fast_ants/backends/cuda/runtime.py), [Mattes scheduling](../../src/fast_ants/backends/cuda/metrics/mattes/metric.py), [CC operators](../../src/fast_ants/backends/cuda/metrics/cc/operators.py), [CC sliding window](../../src/fast_ants/backends/cuda/metrics/cc/window.py), [field filtering](../../src/fast_ants/backends/cuda/filtering.py), [inverse scheduling](../../src/fast_ants/backends/cuda/fields/inverse.py), [output quality checks](../../src/fast_ants/backends/cuda/output_quality.py), and [NIfTI writer](../../src/fast_ants/io/nifti.py).
 
 ## Numerical stability and profiling
 

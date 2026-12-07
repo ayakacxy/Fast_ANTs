@@ -4,13 +4,21 @@
 
 The native MRI benchmarks below all register the same 256×256×150 IXI pair. Saved transforms from every engine are reapplied through a single CPU FP64 sampler after timing. Foreground NCC is evaluated over the 3,236,832 fixed-image voxels above the minimum intensity plus 5% of the intensity range, and landmark error averages distances across four manually marked corresponding points. Before registration, foreground NCC is 0.171354 and mean landmark error is 21.4895 mm.
 
-Across all runs and backends, resampled images and displacement fields are finite and preserve the fixed grid, and every forward and inverse Jacobian determinant is strictly positive (zero nonpositive voxels). Windows and Linux NCC and landmark values are medians of two runs; macOS values are single runs. Reported Jacobian minima take the minimum across both directions and all runs, and inverse-consistency RMS maxima take the maximum across both composition orders and all runs.
+Across all runs and backends, resampled images and displacement fields are finite and preserve the fixed grid, and every forward and inverse Jacobian determinant is strictly positive (zero nonpositive voxels). Linux 32-thread NCC and landmark values are medians of two runs; Linux 40-core and macOS v0.4.0 values are single runs. Reported Jacobian minima take the minimum across both directions and all runs, and inverse-consistency RMS maxima take the maximum across both composition orders and all runs.
 
 ## Native Windows MRI results
 
-[16-thread Windows benchmark](performance.md#windows-cuda-and-cpu-16-threads) (two runs per engine):
+v0.4.0 Windows [CLI 16-thread runs](../assets/benchmarks/v0.4.0-windows-cli-16t.json) and [warm API benchmarks](../assets/benchmarks/v0.4.0-windows-bench-16t.json) verify zero nonpositive Jacobian voxels across all engines:
 
-| Engine | Foreground NCC | Mean landmark error / mm | Minimum forward or inverse Jacobian | Maximum inverse-consistency RMS / mm |
+| Engine (v0.4.0, 16 threads) | Whole-volume NCC (API) | CLI min nonlinear Jacobian | API min nonlinear Jacobian | API IC RMS (fai / iaf) / mm |
+| --- | ---: | ---: | ---: | ---: |
+| CUDA FP32 | 0.917684 | 0.161241 | 0.164228 | 0.023117 / 0.021225 |
+| CPU FP32 | 0.917750 | 0.161002 | 0.162947 | 0.023288 / 0.021405 |
+| CPU FP64 | 0.917602 | 0.170426 | 0.163616 | 0.022419 / 0.022073 |
+
+Saved-transform foreground NCC and landmark re-evaluation were not re-exported in the v0.4.0 Windows archive; reference v0.3.0 [16-thread Windows saved-output QA](../assets/benchmarks/windows-native-16t.json) (two runs per engine):
+
+| Engine (v0.3.0 / baseline) | Foreground NCC | Mean landmark error / mm | Minimum forward or inverse Jacobian | Maximum inverse-consistency RMS / mm |
 | --- | ---: | ---: | ---: | ---: |
 | CUDA FP32 | 0.664377 | 1.4347 | 0.161298 | 0.023652 |
 | CPU FP32 | 0.664385 | 1.4345 | 0.161414 | 0.023654 |
@@ -18,46 +26,48 @@ Across all runs and backends, resampled images and displacement fields are finit
 | ANTs FP32 | 0.664393 | 1.4346 | 0.161264 | 0.023664 |
 | ANTs FP64 | 0.663937 | 1.4336 | 0.163237 | 0.023333 |
 
-Per-run metrics and provenance: [Windows summary](../assets/benchmarks/windows-native-16t.json).
+Per-run metrics and provenance: [v0.4.0 CLI](../assets/benchmarks/v0.4.0-windows-cli-16t.json) · [v0.4.0 16t API](../assets/benchmarks/v0.4.0-windows-bench-16t.json) · [v0.4.0 10t API](../assets/benchmarks/v0.4.0-windows-bench-10t.json) · [v0.3.0 summary](../assets/benchmarks/windows-native-16t.json).
 
 ## Native Linux MRI results
 
-[32-thread Linux benchmark](performance.md#linux-cuda-and-cpu-32-threads) (two runs per engine):
+[Linux v0.4.0 benchmark](performance.md#linux-cuda-and-cpu-32-threads) (two runs per 32-thread engine, single run for 40 physical cores `taskset -c 0-39`, vs `v0.2.0` ANTs baselines):
 
-| Engine | Foreground NCC | Mean landmark error / mm | Minimum forward or inverse Jacobian | Maximum inverse-consistency RMS / mm |
-| --- | ---: | ---: | ---: | ---: |
-| CUDA FP32 | 0.663688 | 1.4324 | 0.161487 | 0.023656 |
-| CPU FP32 | 0.664355 | 1.4309 | 0.160964 | 0.023635 |
-| CPU FP64 | 0.664417 | 1.4345 | 0.161804 | 0.023478 |
-| ANTs FP32 | 0.663660 | 1.4293 | 0.161125 | 0.023659 |
-| ANTs FP64 | 0.663937 | 1.4336 | 0.163237 | 0.023333 |
+| Engine | Threads | Foreground NCC | Mean landmark error / mm | Minimum forward or inverse Jacobian | Maximum inverse-consistency RMS / mm |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CUDA FP32 | 32 | 0.664380 | 1.4339 | 0.161080 | 0.023665 |
+| CPU FP32 | 32 | 0.662967 | 1.4190 | 0.164122 | 0.023063 |
+| CPU FP64 | 32 | 0.664417 | 1.4345 | 0.161804 | 0.023478 |
+| CPU FP32 (`0-39`) | 40 | 0.664386 | 1.4417 | 0.160985 | 0.024234 |
+| CPU FP64 (`0-39`) | 40 | 0.664417 | 1.4345 | 0.161804 | 0.023478 |
+| ANTs FP32 | 32 | 0.663660 | 1.4293 | 0.161125 | 0.023659 |
+| ANTs FP64 | 32 | 0.663937 | 1.4336 | 0.163237 | 0.023333 |
 
-Per-run metrics and provenance: [Linux summary](../assets/benchmarks/linux-native-32t.json).
+Per-run metrics and provenance: [v0.4.0 Linux summary](../assets/benchmarks/v0.4.0-linux-cli-32t.json) · [v0.2.0 & ANTs baseline](../assets/benchmarks/linux-native-32t.json).
 
 ## Native macOS MRI results
 
-[10-thread macOS benchmark](performance.md#macos-metal-and-cpu-10-threads) (single run per engine, v0.1.0):
+[10-thread macOS v0.4.0 benchmark](performance.md#macos-metal-and-cpu-10-threads) (single run per engine vs v0.1.0 ANTs baselines):
 
 | Engine | Foreground NCC | Mean landmark error / mm | Minimum forward or inverse Jacobian | Maximum inverse-consistency RMS / mm |
 | --- | ---: | ---: | ---: | ---: |
-| Metal FP32 | 0.662625 | 1.4299 | 0.165859 | 0.022969 |
-| CPU FP32 | 0.664474 | 1.4382 | 0.160806 | 0.023699 |
+| Metal FP32 | 0.662933 | 1.4250 | 0.163746 | 0.023104 |
+| CPU FP32 | 0.664234 | 1.4413 | 0.161197 | 0.024233 |
 | CPU FP64 | 0.664417 | 1.4345 | 0.161804 | 0.023478 |
 | ANTs FP32 | 0.664369 | 1.4315 | 0.160959 | 0.023638 |
 | ANTs FP64 | 0.664417 | 1.4345 | 0.161804 | 0.023478 |
 
-For Metal, landmark RMS and maximum errors are 1.8645 and 3.3925 mm (ANTs FP32: 1.8650 and 3.3914 mm), normalized foreground MSE is 0.013558 (ANTs FP32: 0.013509), and forward/inverse Jacobian minima are 0.165859 and 0.179500. Inverse-consistency statistics across all 9,830,400 grid points:
+For v0.4.0 Metal, landmark RMS and maximum errors are 1.8631 and 3.3924 mm (ANTs FP32: 1.8650 and 3.3914 mm), normalized foreground MSE is 0.013549 (ANTs FP32: 0.013509), and forward/inverse Jacobian minima are 0.163746 and 0.180254. Inverse-consistency statistics across all 9,830,400 grid points:
 
 | Composition order | Metal RMS / mm | ANTs FP32 RMS / mm | Metal P99 / mm | ANTs FP32 P99 / mm | Metal maximum / mm | ANTs FP32 maximum / mm |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Forward after inverse | 0.022969 | 0.023638 | 0.083221 | 0.085717 | 0.392295 | 0.409191 |
-| Inverse after forward | 0.020985 | 0.021935 | 0.077979 | 0.081582 | 0.478370 | 0.489421 |
+| Forward after inverse | 0.023104 | 0.023638 | 0.083687 | 0.085717 | 0.400917 | 0.409191 |
+| Inverse after forward | 0.021096 | 0.021935 | 0.078380 | 0.081582 | 0.472514 | 0.489421 |
 
-Per-point errors and provenance: [macOS data](../assets/benchmarks/v0.1.0-native.json).
+Per-point errors and provenance: [v0.4.0 macOS data](../assets/benchmarks/v0.4.0-macos-cli-10t.json) · [v0.1.0 & ANTs baseline](../assets/benchmarks/v0.1.0-native.json).
 
 ## Test groups
 
-Unit and integration tests cover image geometry and I/O, numerical operators, optimization, and end-to-end registration. CPU FP64 is checked against ANTs `--float 0`; CPU FP32, Metal, and CUDA are checked against `--float 1`.
+Unit and integration tests cover image geometry and I/O, numerical operators, optimization, and end-to-end registration (310/310 tests passing on Apple Silicon macOS across `core` 36, `contracts` 64, `cpu-fp32` 96, `cpu-fp64` 48, and `metal` 66; and `cuda` 28/28, `contracts` 64/64, and `cpu-fp32` 96/96 passing on Linux). CPU FP64 is checked against ANTs `--float 0`; CPU FP32, Metal, and CUDA are checked against `--float 1`.
 
 ```bash
 python -B scripts/maintenance/run_tests.py --suite core
