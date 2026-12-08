@@ -43,7 +43,7 @@ Fast ANTs 用 Python 实现了 ANTs/ITK 的刚体 → 仿射 → greedy SyN 配�
 | macOS · Apple M5 / 10 | 官方 ANTs FP64 | 505.85 | — | 0.6644 | 1.434 |
 
 - **计时说明**：在预热编译缓存后记录完整进程耗时，涵盖启动、图像读取、配准、GPU 同步与回传、结果写出及内置质量检查。Linux 与 macOS Metal 取两次运行中位数，Windows 与 macOS CPU 为单次运行。Linux 若使用全部 40 颗物理 Xeon 核心（`--cpu-threads 40`），CPU FP32 与 CPU FP64 分别耗时 **31.72 s**（10.5×）和 **29.72 s**（13.3×）。加速比在同一硬件、相同精度下与官方 ANTs 基线对比。
-- **质量评估**：Linux、macOS 与各平台官方 ANTs 保存的变换均由统一的 CPU FP64 采样器重新应用后评估。Windows 端全部运行均确认正逆 Jacobian 严格为正（最小值 ≥ 0.161，非正体素数为 0）、全图 NCC 稳定在 0.9176–0.9178，且 CUDA 逆一致性 RMS 为 0.0231 mm；逐项指标与参考基准见[测试与质量评估](docs/zh-CN/validation.md#windows-原始-mri-结果)。平均地标误差取 4 组手动标注对应点在配准后的平均距离；前景归一化互相关（NCC）在固定图像前景区域 $\Omega$（强度高于最小值加上 5% 强度范围的体素）上计算：
+- **质量评估**：Linux、macOS 与各平台官方 ANTs 保存的变换均由统一的 CPU FP64 采样器重新应用后评估。Windows 端全部运行均确认正向与逆向 Jacobian 严格为正（最小值 ≥ 0.161，非正体素数为 0）、全图 NCC 稳定在 0.9176–0.9178，且 CUDA 逆一致性 RMS 为 0.0231 mm；逐项指标与参考基准见[测试与质量评估](docs/zh-CN/validation.md#windows-原始-mri-结果)。平均地标误差取 4 组手动标注对应点在配准后的平均距离；前景归一化互相关（NCC）在固定图像前景区域 $\Omega$（强度高于最小值加上 5% 强度范围的体素）上计算：
 
 ```math
 \mathrm{NCC}_{\Omega} =
@@ -75,7 +75,7 @@ Fast ANTs 用 Python 实现了 ANTs/ITK 的刚体 → 仿射 → greedy SyN 配�
 - **ANTs 格式兼容**：支持读写 ANTs 兼容的仿射矩阵和位移场。
 - **易用接口**：提供命令行与 Python API、实时进度条、英文诊断日志和自动输出质量检查。
 
-在实现上，CPU 后端结合了多线程、四路 SIMD 向量化、采样—直方图融合路径、可分离邻域统计与工作区复用；Metal 后端将图像与位移场常驻显存，跨参数通道共享采样结果并通过批量提交减少同步开销；CUDA 后端采用自定义 CuPy 内核，结合 CUDA Graph 重放、滑窗共享内存可分离 CC 与设备端原生 FP64 质量检查，在保持高吞吐的同时确保数值稳健。详情见[优化实现](docs/zh-CN/optimizations.md)。
+在实现上，CPU 后端结合了多线程、四路 SIMD 向量化、采样—直方图融合路径、可分离邻域统计与工作区复用；Metal 后端将图像与位移场常驻显存，跨参数通道共享采样结果并通过批量提交减少同步开销；CUDA 后端采用自定义 CuPy 内核，结合 CUDA Graph 重放、基于滑动窗口与共享内存的可分离 CC 与设备端原生 FP64 质量检查，在保持高吞吐的同时确保数值稳健。详情见[优化实现](docs/zh-CN/optimizations.md)。
 
 ## 🧮 算法原理
 
@@ -125,7 +125,7 @@ fast_ants register fixed.nii.gz moving.nii.gz --output registration-metal --back
 - 输入默认采用与 ITK/ANTs 一致的扫描仪几何（`itk_scanner`）和强度缩放（`itk`）策略；如需标准 NiBabel NIfTI 行为，添加 `--geometry-policy nifti --scaling-policy nifti`。
 - 命令行默认显示进度日志；Metal 和 CUDA 在交互终端按层展示 `tqdm` 进度条，同时将纯文本诊断写入 `console.log`。传入 `--quiet` 可关闭进度输出。
 
-输出目录包含仿射变换、正逆位移场、配准后图像、迭代记录、质量报告及 `console.log`。详见[使用说明](docs/zh-CN/usage.md)和[输入与输出](docs/zh-CN/inputs-outputs.md)。
+输出目录包含仿射变换、正向与逆向位移场、配准后图像、迭代记录、质量报告及 `console.log`。详见[使用说明](docs/zh-CN/usage.md)和[输入与输出](docs/zh-CN/inputs-outputs.md)。
 
 ## 🐍 Python 接口
 

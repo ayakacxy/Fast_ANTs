@@ -10,7 +10,7 @@
 | --- | --- |
 | [benchmarks/](benchmarks/) | 五引擎计时、源码／开关对比及专项算子计时 |
 | [quality/](quality/) | 已保存图像、位移场评估及参考结果对比 |
-| [operators/](operators/) | 独立前缀和、规约及串行 watchdog 检查；日常算子测试位于 `tests/` |
+| [operators/](operators/) | 独立前缀和、归约与串行超时保护检查；日常算子测试位于 `tests/` |
 | [reference_tools/](reference_tools/) | 数据准备和官方参考结果生成 |
 | [maintenance/](maintenance/) | 依赖及实现检查 |
 | [common/](common/) | 共用路径、进程辅助函数和工具索引 |
@@ -32,9 +32,9 @@ python -m validation.benchmarks.measure_fp64_cpu --help
 python -m validation.quality.assess_saved_registration --help
 ```
 
-原始分辨率计时工具使用指定的源码目录，依次运行 CPU FP64、ANTs float0、CPU FP32、Metal FP32 和 ANTs float1，记录源码哈希、参数、耗时和输出文件。FP32 流程工具对比 CPU FP32、Metal 和 ANTs float1；FP64 工具对比 CPU FP64 与 ANTs float0。已保存结果的评估工具直接读取变换和图像，不重复拟合。
+原始分辨率计时工具使用指定的源码目录，依次运行 CPU FP64、ANTs float0、CPU FP32、Metal FP32 和 ANTs float1，记录源码哈希、参数、耗时和输出文件。FP32 流程工具对比 CPU FP32、Metal 和 ANTs float1；FP64 工具对比 CPU FP64 与 ANTs float0。已保存结果的评估工具直接读取变换和图像，无需重新配准。
 
-Windows 和 Linux 可使用 `measure_cuda_native` 对比 CUDA FP32、CPU FP32 与 ANTs float1，添加 `--include-fp64` 后同时测量 CPU FP64 与 ANTs float0。工具分别记录 CUDA 冷启动、各后端完整预热，以及交替顺序的新进程重复测量。Windows 计时读取目标进程的 CPU 时间和峰值工作集。全部输出保留用于独立评估，命令见 [Windows 复现方法](../docs/zh-CN/performance.md#windows-复现方法)。
+Windows 和 Linux 可使用 `measure_cuda_native` 对比 CUDA FP32、CPU FP32 与 ANTs float1，添加 `--include-fp64` 后同时测量 CPU FP64 与 ANTs float0。工具分别记录 CUDA 首次编译运行、各后端完整预热，以及交替顺序的新进程重复测量。Windows 计时读取目标进程的 CPU 时间和峰值工作集。全部输出保留用于独立评估，命令见 [Windows 复现方法](../docs/zh-CN/performance.md#windows-复现方法)。
 
 也可以按脚本名选择工具：
 

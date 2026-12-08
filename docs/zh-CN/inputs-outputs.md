@@ -60,7 +60,7 @@ W(x)=M(T(x)),\qquad T:\Omega_F\rightarrow\Omega_M.
 | `console.log` | 命令行终端输出与诊断日志 |
 | `run.json` | 命令行输入文件、校验哈希与运行配置 |
 
-`console.log` 和 `run.json` 仅由命令行生成。Python 接口在传入 `output_directory` 时将结果落盘，否则仅返回内存对象。
+`console.log` 和 `run.json` 仅由命令行生成。Python 接口在传入 `output_directory` 时将结果写入磁盘，否则仅返回内存对象。
 
 `run.json` 中的 `threads` 字段记录实际生效的 Numba CPU 工作线程数（来自 `--cpu-threads`、`--threads` 或预设配置）。
 

@@ -4,7 +4,7 @@
 
 所有基准测试均采用 [`brain-syn` 预设](#配准参数)，将 IXI012-HH-1211 配准到 IXI002-Guys-0828（256×256×150 T1 MRI）。加速比在同一硬件、相同浮点精度下计算：FP32 对应官方 ANTs `--float 1`，FP64 对应 `--float 0`。
 
-表格报告预热编译缓存后的完整进程耗时，涵盖启动、图像读取、刚体／仿射／SyN 配准、GPU 同步与回传、结果写出及内置质量检查（官方 ANTs 使用默认写出，不执行这项额外检查）。Linux 32 线程与 macOS Metal 取两次运行中位数，Windows、Linux 40 核与 macOS CPU 取单次运行。保存变换的质量评估见[测试与质量评估](validation.md)，逐次环境与系统信息记录在对应数据文件中。
+表格报告预热编译缓存后的完整进程耗时，涵盖启动、图像读取、刚体／仿射／SyN 配准、GPU 同步与回传、结果写出及内置质量检查（官方 ANTs 使用默认写出，不执行这项额外检查）。Linux 32 线程与 macOS Metal 取两次运行中位数，Windows、Linux 40 核与 macOS CPU 取单次运行。保存变换的质量评估见[测试与质量评估](validation.md)，各次运行的硬件与软件环境信息记录在对应的 JSON 数据文件中。
 
 ## Windows CUDA 与 CPU，16 线程
 
@@ -18,7 +18,7 @@ Fast ANTs v0.4.0，Windows 10/11；Intel Core i5-14400F（10 核 / 16 线程）�
 | ANTs FP32 | 524.23 | — |
 | ANTs FP64 | 536.38 | — |
 
-进程内直接调用配准 API（不含进程启动与 NIfTI 读写）在 16 线程下的耗时分别为：CUDA **3.38 s**（流水线 3.233 s + QA 0.056 s + 回传 0.090 s）、CPU FP32 **58.40 s**、CPU FP64 **69.51 s**；10 线程下 CPU FP32 为 **68.68 s**、CPU FP64 为 **66.97 s**。输出默认使用 Python gzip level 0 每文件单线程写出。
+进程内直接调用配准 API（不含进程启动与 NIfTI 读写）在 16 线程下的耗时分别为：CUDA **3.38 s**（配准计算 3.233 s + 质量检查 0.056 s + 数据回传 0.090 s）、CPU FP32 **58.40 s**、CPU FP64 **69.51 s**；10 线程下 CPU FP32 为 **68.68 s**、CPU FP64 为 **66.97 s**。输出默认使用 Python gzip level 0 每文件单线程写出。
 
 [v0.4.0 CLI 数据](../assets/benchmarks/v0.4.0-windows-cli-16t.json) · [v0.4.0 16 线程 API 数据](../assets/benchmarks/v0.4.0-windows-bench-16t.json) · [v0.4.0 10 线程 API 数据](../assets/benchmarks/v0.4.0-windows-bench-10t.json) · [Windows ANTs 基线](../assets/benchmarks/windows-native-16t.json) · [Windows 质量结果](validation.md#windows-原始-mri-结果)
 
@@ -52,7 +52,7 @@ Fast ANTs v0.4.0，macOS 27.2.1 arm64；Apple M5（Mac17,3，10 核）。配准�
 | ANTs FP32 | 507.48 | — |
 | ANTs FP64 | 505.85 | — |
 
-在已预热编译缓存及系统文件页缓存下于独立进程中顺序测得（Metal FP32 取两次运行中位数，CPU 为单次运行）。
+预热编译缓存与系统文件缓存后，在独立进程中顺序测得（Metal FP32 取两次运行中位数，CPU 为单次运行）。
 
 [v0.4.0 macOS 数据](../assets/benchmarks/v0.4.0-macos-cli-10t.json) · [macOS ANTs 基线](../assets/benchmarks/v0.1.0-native.json) · [macOS 质量结果](validation.md#macos-原始-mri-结果)
 

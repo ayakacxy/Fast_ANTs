@@ -43,7 +43,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl[cuda13]'
 ```
 
-Numba 和 CUDA 内核会在首次运行时编译并缓存，后续运行可直接复用；冷启动与缓存运行耗时见 [Windows 性能测试](performance.md#windows-cuda-与-cpu16-线程)。
+Numba 和 CUDA 内核会在首次运行时编译并缓存，后续运行可直接复用；首次编译与缓存复用的实测耗时见 [Windows 性能测试](performance.md#windows-cuda-与-cpu16-线程)。
 
 如需与官方 ANTs 对照，解压 [ANTs 2.6.5 发布页](https://github.com/ANTsX/ANTs/releases/tag/v2.6.5)中的 Windows 压缩包，并通过 `--ants-registration` 传入 `antsRegistration.exe` 的路径。
 

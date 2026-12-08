@@ -41,7 +41,7 @@ CPU FP32 的部分度量计算使用四路 LLVM 向量，在 Apple Silicon 上�
 
 源码：[共享几何](../../src/fast_ants/backends/cpu/common/geometry.py)、[FP64 滤波内核](../../src/fast_ants/backends/cpu/fp64/filter_kernels.py)、[FP32 稠密内核](../../src/fast_ants/backends/cpu/fp32/dense_kernels.py)、[FP32 Parzen SIMD](../../src/fast_ants/backends/cpu/fp32/metrics/parzen.py)、[四样本映射](../../src/fast_ants/backends/cpu/fp32/metrics/coordinates.py)。
 
-## 2. Mattes MI：区分仅值计算与导数计算
+## 2. Mattes MI：分离度量值计算与导数计算
 
 一次度量求值需要变换采样点、插值移动图像、判断有效样本并累加 Parzen 权重，导数求值还需要图像梯度和变换 Jacobian。黄金分割线搜索对多个试探位置只计算度量值，因此这些试探会跳过梯度和 Jacobian。
 
@@ -59,7 +59,7 @@ flowchart TD
         Need -->|否| Values["强度与有效性"]
         Need -->|是| Gradients["强度、有效性与物理梯度"]
     end
-    Values --> HistValue["累加仅值 PDF"]
+    Values --> HistValue["仅累加联合 PDF"]
     Gradients --> Jacobian["计算小型 Jacobian 乘积"]
     Jacobian --> HistDerivative["累加 PDF 与导数通道"]
     HistValue --> Finalize["归一化 PDF 并计算 MI"]
@@ -70,7 +70,7 @@ flowchart TD
 
 | 路径 | 采样和直方图之间保留的数据 |
 | --- | --- |
-| CPU FP64 仅值 | `values[N]` 和 `states[N]` |
+| CPU FP64（仅度量值） | `values[N]` 和 `states[N]` |
 | CPU FP64 导数 | 上述数组及 `gradients[N,3]`，参数乘积在直方图累加时计算 |
 | CPU FP32 流式导数 | 每块内部完成采样、梯度、Jacobian 乘积和 PDF 更新，不保留样本规模的梯度或 `[N,P]` 导数数组 |
 | Metal 流式导数 | 强度、状态、`[N,3]` 梯度、移动分箱及小数部分，参数乘积在直方图内核中计算 |
@@ -105,7 +105,7 @@ flowchart LR
 
 ### CPU FP64：拆分样本集中的分箱行
 
-背景强度可能将大量样本集中到一个固定分箱。如果每个分箱只分配一个线程，多数线程就会空闲。分块路径将长行拆为每块最多 32768 个样本的任务；每个任务只负责一个固定分箱行，因此私有仅值直方图使用 `[1,B]`，无需完整 `[B,B]` PDF。
+背景强度可能将大量样本集中到一个固定分箱。如果每个分箱只分配一个线程，多数线程就会空闲。分块路径将长行拆为每块最多 32768 个样本的任务；每个任务只负责一个固定分箱行，因此私有直方图使用 `[1,B]`，无需完整 `[B,B]` PDF。
 
 导数任务保存 `[1,B,P]` 局部结果，每个样本的 Jacobian 乘积在任务中只计算一次。合并局部行时使用 Neumaier 补偿求和，合并顺序不由线程完成顺序决定。
 
@@ -115,15 +115,15 @@ flowchart LR
 
 任务按可被工作线程数整除的块数划分（常规多核下为 40–80 块，上限 128 块），以平衡各分辨率下的线程负载。各块预先分配 `[C,B,B]` 联合分布数组及 `[C,B,B,P]` 导数数组（均配对补偿求和数组），并在多次迭代间复用。
 
-在分块内部，坐标映射、三线性插值、梯度、Jacobian 乘积与直方图更新在一次流式遍历中完成，不落盘样本级梯度或导数数组。稠密整数采样计划每次映射四个样本：当分箱数不超过 255 时，固定分箱索引以 `uint8` 压缩存储，内部体素省去冗余边界截断；三次 B 样条权重把缩放因子提取为单次向量除法，6 参数刚体与 12 参数仿射路径则将 Parzen 权重与导数累加融合进四路 SIMD 循环，同时保持固定的块合并顺序。
+在分块内部，坐标映射、三线性插值、梯度、Jacobian 乘积与直方图更新在一次流式遍历中完成，无需在内存中生成样本级梯度或导数数组。稠密整数采样计划每次映射四个样本：当分箱数不超过 255 时，固定分箱索引以 `uint8` 压缩存储，内部体素省去冗余边界截断；三次 B 样条权重把缩放因子提取为单次向量除法，6 参数刚体与 12 参数仿射路径则将 Parzen 权重与导数累加融合进四路 SIMD 循环，同时保持固定的块合并顺序。
 
-当移动图像背景零值占比足够高（全图零值至少 20% 且邻域腐蚀后可跳过比例至少 10%）时，通过三趟可分离扫描生成每体素 1 字节的掩膜，标记梯度邻域全为零的体素，求值时直接跳过全部 6 次偏移插值。
+当移动图像背景零值占比足够高（全图零值至少 20% 且经 3×3×3 邻域检查后可跳过体素比例至少 10%）时，通过三趟可分离扫描生成每体素 1 字节的掩膜，标记梯度邻域全为零的体素，求值时直接跳过全部 6 次偏移插值。
 
 ### Metal：参数通道共享采样结果
 
 导数采样内核返回 5 个数组（强度、状态、梯度、分箱编号与小数部分），共 $7N$ 个 32 位元素。直方图阶段跨参数通道复用梯度，无须构建完整的样本—参数乘积数组。
 
-借助固定分箱计划，导数行划分为 128 份以并行累加；仅值路径只有一个直方图通道，划分为最多 512 份来打散大型背景行，由 SIMD 组按行、块和通道完成累加。
+借助固定分箱计划，导数行划分为 128 份以并行累加；仅计算度量值时只需维护单个直方图通道，划分为最多 512 份来打散大型背景行，由 SIMD 组按行、块和通道完成累加。
 
 | 主要临时存储 | 主要数组规模 |
 | --- | --- |
@@ -132,15 +132,15 @@ flowchart LR
 | CPU FP32 流式工作区 | $CB^2(P+1)$，另有独立补偿数组 |
 | Metal 流式导数 | $O(N)+CB^2(P+1)$ |
 
-源码：[FP64 分块累加](../../src/fast_ants/backends/cpu/fp64/metrics/linear_fused.py)、[FP32 仅值工作区](../../src/fast_ants/backends/cpu/fp32/metrics/value.py)、[FP32 导数工作区](../../src/fast_ants/backends/cpu/fp32/metrics/derivative.py)、[零梯度支持域](../../src/fast_ants/backends/cpu/fp32/metrics/background.py)、[Metal 固定分箱计划](../../src/fast_ants/backends/metal/metrics/mattes/histogram.py)、[Metal 导数](../../src/fast_ants/backends/metal/metrics/mattes/derivative.py)、[Metal 仅值路径](../../src/fast_ants/backends/metal/metrics/mattes/sampling.py)。
+源码：[FP64 分块累加](../../src/fast_ants/backends/cpu/fp64/metrics/linear_fused.py)、[FP32 度量值工作区](../../src/fast_ants/backends/cpu/fp32/metrics/value.py)、[FP32 导数工作区](../../src/fast_ants/backends/cpu/fp32/metrics/derivative.py)、[全零背景跳过](../../src/fast_ants/backends/cpu/fp32/metrics/background.py)、[Metal 固定分箱计划](../../src/fast_ants/backends/metal/metrics/mattes/histogram.py)、[Metal 导数](../../src/fast_ants/backends/metal/metrics/mattes/derivative.py)、[Metal 度量值采样](../../src/fast_ants/backends/metal/metrics/mattes/sampling.py)。
 
-## 4. Jacobian 专用计算与 GPU 终结处理
+## 4. 稀疏 Jacobian 计算与 GPU 端汇总
 
 平移参数直接选择对应梯度分量，稀疏仿射列仅计算非零坐标项；导数内核针对内置线性模型启用这一化简，复合模型或自定义变换则采用通用 Jacobian 表达式。
 
 在 Metal 端，当无移动掩膜、分箱数为 5–32、参数不超过 12 且样本数不少于 16,384 时，PDF 归一化、边缘分布、对数、度量值与下降方向均直接在 GPU 上融合计算完成，并将度量值、$P$ 个下降分量、有效计数与状态打包为 $4(P+3)$ 字节的 `uint32` 控制包回传，避免把完整的 PDF 与导数数组传回 CPU。
 
-源码：[Jacobian 计划](../../src/fast_ants/backends/metal/metrics/mattes/derivative.py)、[GPU 终结处理](../../src/fast_ants/backends/metal/metrics/mattes/finalize_fused.py)、[调度与结果解码](../../src/fast_ants/backends/metal/metrics/mattes/metric.py)。
+源码：[Jacobian 计划](../../src/fast_ants/backends/metal/metrics/mattes/derivative.py)、[GPU 端汇总计算](../../src/fast_ants/backends/metal/metrics/mattes/finalize_fused.py)、[调度与结果解码](../../src/fast_ants/backends/metal/metrics/mattes/metric.py)。
 
 ## 5. 局部 CC：复用邻域统计
 
@@ -204,7 +204,7 @@ flowchart LR
 
 ## 8. CPU／GPU 异步调度
 
-主机端回读会触发延迟 GPU 计算图的同步求值。先提交彼此独立的工作，可以让 CPU 在 GPU 执行期间准备下一步操作。下图展示了 GPU 队列上的提交与依赖顺序。
+CPU 读取 GPU 数据会触发同步等待。先提交彼此独立的工作，可以让 CPU 在 GPU 执行期间准备下一步操作。下图展示了 GPU 队列上的提交与依赖顺序。
 
 ```mermaid
 sequenceDiagram
@@ -224,17 +224,17 @@ sequenceDiagram
     Queue->>GPU: 计算 CC
     Host->>Queue: 排队平滑与复合
     Note over Host,GPU: 双侧逆场求解的一轮
-    Host->>Queue: 排队残差与设备端范数控制
+    Host->>Queue: 提交残差与最大范数计算
     Queue->>GPU: 计算当前残差与最大值
     Host->>Queue: 提交使用设备最大值的本轮更新
     Queue->>GPU: 执行本轮逆场更新
-    GPU-->>Host: 回读各活跃侧的范数控制
+    GPU-->>Host: 读取各活跃侧的误差统计
     Host->>Host: 分别执行阈值检查
-    opt 保护计算改变更新使用的最大值
+    opt 安全检查修正了更新范数上限
         Host->>Queue: 重新计算受影响的本轮更新
     end
     alt 该侧继续且仍有迭代次数
-        Host->>Queue: 停止决策后排队下一残差
+        Host->>Queue: 继续提交下一轮残差计算
     else 该侧完成
         Host->>Host: 保留最终更新场
     end
@@ -243,7 +243,7 @@ sequenceDiagram
     Host->>Host: 下一 SyN 步前检查外层收敛
 ```
 
-仅值试探路径只批处理线搜索中已经需要且相互独立的位置，根据试探值决定的下一位置在之后准备。CC 得分包只解析一次，供两个方向结果共享。
+线搜索仅对相互独立的试探位置进行批处理，根据试探值决定的下一位置在之后准备。CC 得分包只解析一次，供两个方向结果共享。
 
 双向逆场求解合并传输控制标量，同时保持各方独立的迭代计数与停止判据。由于求逆器遵循先更新后判停的顺序，当前轮更新可提前排入队列，仅在决定是否启动下一轮残差前读取停止值。
 
@@ -253,7 +253,7 @@ sequenceDiagram
 
 ## 9. 最终质量检查与 I/O
 
-Metal 端在计算最终 Jacobian 与逆一致性时按 CPU 分块流式读取 FP32 位移场，并在算术前实时提升为 FP64，省去完整 FP64 场副本和临时残差体积，仅保留长度不超过 $V$ 的单标量范数数组用于精确分位数计算。
+Metal 端在计算最终 Jacobian 与逆一致性时按 CPU 分块流式读取 FP32 位移场，在计算前逐块转换为 FP64，无需分配完整的 FP64 位移场副本和临时残差数组，仅保留长度不超过 $V$ 的单标量范数数组用于精确分位数计算。
 
 输入图像对采用最多 2 线程并行读取；输出阶段通过 `memoryview` 按 1 MiB 分块写入 NIfTI 载荷，并由最多 3 个写出线程并发写入各输出文件。
 
@@ -263,22 +263,22 @@ Metal 端在计算最终 Jacobian 与逆一致性时按 CPU 分块流式读取 F
 
 ### 设备数据与 Mattes 互信息
 
-配准期间图像和四个 SyN 状态场常驻于 GPU FP32 显存，小型几何矩阵、滤波系数与优化器步进由主机执行；每一金字塔层级的网格元数据与控制缓冲区均在迭代间复用。
+配准期间图像和四个 SyN 状态场常驻于 GPU FP32 显存，小型几何矩阵、滤波系数与优化器更新由 CPU 执行；每一金字塔层级的网格元数据与控制缓冲区均在迭代间复用。
 
-Mattes 互信息按固定分箱对样本分组，仅需度量值的线搜索试探自动跳过梯度与 Jacobian 计算。导数核将变换矩阵缓存在共享内存中，展开参数循环并在线程寄存器中统计无效背景命中，在正交与斜交网格上均跳过邻域全零体素的偏移采样。预热后的采样、直方图与终结内核在多条子流上并发执行并捕获为 CUDA Graph，仅通过锁页内存与主机交换标量控制包。
+Mattes 互信息按固定分箱对样本分组，仅需度量值的线搜索试探自动跳过梯度与 Jacobian 计算。导数核将变换矩阵缓存在共享内存中，展开参数循环并在寄存器中统计无效背景样本，在正交与斜交网格上均跳过邻域全零体素的偏移采样。预热后的采样、直方图与汇总内核在多条 CUDA 流上并发执行并捕获为 CUDA Graph，仅通过锁页内存与 CPU 交换少量控制标量。
 
 ### CC、滤波与逆场
 
-针对无掩膜 `radius=2` SyN 阶段，局部 CC 采用沿 Z 轴滑动窗口的共享内存可分离核，同步输出双向更新并内联计算正交或斜交中心梯度。场高斯滤波将合并访存的 X/Z 遍与共享内存 Y 轴分块核结合，在最后一趟顺带完成边界清零与小方差混合。
+针对无掩膜 `radius=2` SyN 阶段，局部 CC 采用沿 Z 轴滑动窗口的共享内存可分离核，同步输出双向更新并同时直接计算正交或斜交网格上的中心梯度。场高斯滤波结合连续访存的 X/Z 轴内核与基于共享内存的 Y 轴分块内核，在最后一趟同时完成边界清零与小方差混合。
 
-SyN 更新缩放、复合及双向逆场步进将两侧控制信息打包传输至设备端，直接在 GPU 上串联 FP64 缩放因子计算、融合复合及无归一化逆场更新，大幅减少步内 CPU／GPU 同步，同时各自保留独立的收敛判断。
+SyN 的更新缩放、复合与双向逆场迭代将两侧控制参数合并传入 GPU，直接在设备端完成 FP64 缩放系数计算、位移场复合与逆场更新，大幅减少每次迭代中的 CPU/GPU 同步，同时两侧各自保留独立的收敛判断。
 
 ### 输出质量与写出
 
-CUDA 最终质量检查在 GPU 上将 FP32 位移场提升为原生 FP64，完成 Jacobian、有限值检查与精确分位数统计后，再传回精简摘要和最终产物。共享 NIfTI 写出器默认使用 gzip level 0（装有 `pigz` 时每文件双线程并发写入），设置 `FAST_ANTS_GZIP_LEVEL=1` 即可启用压缩。
+CUDA 最终质量检查在 GPU 上将 FP32 位移场提升为原生 FP64，完成 Jacobian、有限值检查与精确分位数统计后，再传回统计摘要和最终产物。共享 NIfTI 写出器默认使用 gzip level 0（装有 `pigz` 时每文件双线程并发写入），设置 `FAST_ANTS_GZIP_LEVEL=1` 即可启用压缩。
 
 源码：[CUDA 运行时](../../src/fast_ants/backends/cuda/runtime.py)、[Mattes 调度](../../src/fast_ants/backends/cuda/metrics/mattes/metric.py)、[CC 算子](../../src/fast_ants/backends/cuda/metrics/cc/operators.py)、[CC 滑窗核](../../src/fast_ants/backends/cuda/metrics/cc/window.py)、[场滤波](../../src/fast_ants/backends/cuda/filtering.py)、[逆场调度](../../src/fast_ants/backends/cuda/fields/inverse.py)、[输出质量检查](../../src/fast_ants/backends/cuda/output_quality.py)和 [NIfTI 写出](../../src/fast_ants/io/nifti.py)。
 
 ## 数值稳定性与性能分析
 
-中心化窗口统计、补偿求和、成对规约、局部坐标系运算以及差分驱动的高斯二阶节共同抑制了标准浮点下的相消与累积漂移，并在算子融合中保持样本有效性、物理单位、复合顺序与停止条件不变。实际运行时间主要取决于图像尺寸、迭代次数、采样密度、内存带宽、缓存状态与同步开销，性能测量工具见[验证工具说明](../../validation/README.zh-CN.md)。
+中心化窗口统计、补偿求和、成对归约、局部坐标系运算以及差分驱动的高斯二阶节共同抑制了标准浮点下的相消与累积漂移，并在算子融合中保持样本有效性、物理单位、复合顺序与停止条件不变。实际运行时间主要取决于图像尺寸、迭代次数、采样密度、内存带宽、缓存状态与同步开销，性能测量工具见[验证工具说明](../../validation/README.zh-CN.md)。

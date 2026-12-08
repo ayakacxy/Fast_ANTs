@@ -21,11 +21,11 @@ Windows、Linux 与 macOS 平台实测结果见[性能测试](performance.md)和
 在标准人工标注数据集上评估 Fast ANTs 的整体表现（与官方 ANTs 的成对基准已收录在已发布报告中）：
 
 - 基于 [LPBA40](https://loni.usc.edu/research/atlases) 等公开人工标注数据构建可复现病例清单，覆盖多种图像方向、体素间距和采集设置。
-- 将移动图像标签变换到固定空间并统计标签 Dice、NCC、地标误差（如有标注）、Jacobian 统计、失败率以及冷启动/缓存耗时分布，同时记录输入来源与软件版本。
+- 将移动图像标签变换到固定空间并统计标签 Dice、NCC、地标误差（如有标注）、Jacobian 统计、失败率以及首次编译与复用缓存后的耗时分布，同时记录输入来源与软件版本。
 
 ### 2. 环境诊断与自动化测试
 
-- 新增 `fast_ants doctor` 命令，检查 Python、依赖包和 GPU 设备可用性，并在选定后端（CPU、CUDA 或 Metal）执行一次轻量冒烟计算。
+- 新增 `fast_ants doctor` 命令，检查 Python、依赖包和 GPU 设备可用性，并在选定后端（CPU、CUDA 或 Metal）执行一次轻量自检计算。
 - 在 Windows、Linux 和 macOS 上自动化验证标准 wheel 安装、CLI 入口和小型 CPU 配准，并在对应硬件上执行 GPU 测试。
 
 ### 3. 批量配准

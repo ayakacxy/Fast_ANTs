@@ -4,13 +4,13 @@
 
 The native MRI benchmarks below all register the same 256×256×150 IXI pair. Saved transforms from every engine are reapplied through a single CPU FP64 sampler after timing. Foreground NCC is evaluated over the 3,236,832 fixed-image voxels above the minimum intensity plus 5% of the intensity range, and landmark error averages distances across four manually marked corresponding points. Before registration, foreground NCC is 0.171354 and mean landmark error is 21.4895 mm.
 
-Across all runs and backends, resampled images and displacement fields are finite and preserve the fixed grid, and every forward and inverse Jacobian determinant is strictly positive (zero nonpositive voxels). Linux 32-thread NCC and landmark values are medians of two runs; Linux 40-core and macOS v0.4.0 values are single runs. Reported Jacobian minima take the minimum across both directions and all runs, and inverse-consistency RMS maxima take the maximum across both composition orders and all runs.
+Across all runs and backends, resampled images and displacement fields are finite and preserve the fixed grid, and every forward and inverse Jacobian determinant is strictly positive (zero nonpositive voxels). Linux 32-thread and macOS Metal NCC and landmark values are medians of two runs; Linux 40-core and macOS CPU values are single runs. Reported Jacobian minima take the minimum across both directions and all runs, and inverse-consistency RMS maxima take the maximum across both composition orders and all runs.
 
 ## Native Windows MRI results
 
 16-thread Windows [CLI](../assets/benchmarks/v0.4.0-windows-cli-16t.json) and [API](../assets/benchmarks/v0.4.0-windows-bench-16t.json) regularity metrics:
 
-| Engine (16 threads) | Whole-volume NCC (API) | CLI min Jacobian | API min Jacobian | API inverse-consistency RMS (fai / iaf) / mm |
+| Engine (16 threads) | Whole-volume NCC (API) | CLI min Jacobian | API min Jacobian | API inverse-consistency RMS (fwd∘inv / inv∘fwd) / mm |
 | --- | ---: | ---: | ---: | ---: |
 | CUDA FP32 | 0.917684 | 0.161241 | 0.164228 | 0.023117 / 0.021225 |
 | CPU FP32 | 0.917750 | 0.161002 | 0.162947 | 0.023288 / 0.021405 |

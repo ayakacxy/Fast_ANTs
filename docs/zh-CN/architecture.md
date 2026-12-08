@@ -36,7 +36,7 @@ src/fast_ants/
 | `pipeline` | 共享图像金字塔、采样计划以及 FP64/FP32 线性模型与优化器 |
 | `backends/cpu/fp64` | 双精度配准阶段与 Numba 内核 |
 | `backends/cpu/fp32` | 单精度配准阶段与 Numba 内核 |
-| `backends/cpu/common` | 共享的 CPU 几何与规约辅助函数 |
+| `backends/cpu/common` | 共享的 CPU 几何与归约辅助函数 |
 | `backends/metal` | 单精度 Metal 内核与 GPU 调度 |
 | `backends/cuda` | CuPy 设备数组、CUDA 内核、配准流程与 FP64 最终质量检查 |
 | `quality` | 图像与位移场质量指标及输出验证 |
@@ -69,15 +69,15 @@ Numba 将采样、有限差分、滤波、相似性度量与位移场运算编�
 
 ## Metal 算子
 
-[`MetalContext`](../../src/fast_ants/backends/metal/runtime.py) 管理自定义 Metal 内核编译、调度、设备数组、异步提交和主机/设备传输。[设备类型](../../src/fast_ants/backends/metal/types.py)将数组与 `Grid` 几何关联，[`MetalOps`](../../src/fast_ants/backends/metal/ops.py)组合图像、CC、位移场与 SyN 算子。
+[`MetalContext`](../../src/fast_ants/backends/metal/runtime.py) 管理自定义 Metal 内核编译、调度、设备数组、异步提交和 CPU/GPU 数据传输。[设备类型](../../src/fast_ants/backends/metal/types.py)将数组与 `Grid` 几何关联，[`MetalOps`](../../src/fast_ants/backends/metal/ops.py)组合图像、CC、位移场与 SyN 算子。
 
-Mattes 互信息拆分为采样、直方图构建、导数计算和 GPU 终结处理；局部 CC 提供短窗口、共享内存分块和通用邻域三条路径。配准期间图像和位移场常驻 GPU，主机负责小型几何计算与优化器决策，结束时再下载最终数组进行写出和 CPU 质量检查。
+Mattes 互信息拆分为采样、直方图构建、导数计算和 GPU 端汇总计算；局部 CC 提供短窗口、共享内存分块和通用邻域三条路径。配准期间图像和位移场常驻 GPU，CPU 负责小型几何计算与优化器决策，结束时再下载最终数组进行写出和 CPU 质量检查。
 
 内核级细节见[优化实现](optimizations.md)。
 
 ## CUDA 算子与配准
 
-[`CUDAContext`](../../src/fast_ants/backends/cuda/runtime.py) 管理 CuPy 设备数组、自定义 CUDA 内核编译与调度、同步以及主机/设备传输。[设备类型](../../src/fast_ants/backends/cuda/types.py)将连续 FP32 图像和位移场与共享 `Grid` 几何关联，[`CUDAImageOps`](../../src/fast_ants/backends/cuda/images.py)提供上传/下载、强度归一化、三线性/最近邻采样和物理梯度计算。
+[`CUDAContext`](../../src/fast_ants/backends/cuda/runtime.py) 管理 CuPy 设备数组、自定义 CUDA 内核编译与调度、同步以及 CPU/GPU 数据传输。[设备类型](../../src/fast_ants/backends/cuda/types.py)将连续 FP32 图像和位移场与共享 `Grid` 几何关联，[`CUDAImageOps`](../../src/fast_ants/backends/cuda/images.py)提供上传/下载、强度归一化、三线性/最近邻采样和物理梯度计算。
 
 [`CUDAOps`](../../src/fast_ants/backends/cuda/ops.py)与[`register_cuda`](../../src/fast_ants/backends/cuda/registration.py)在 GPU 上以 FP32 执行高斯滤波、Mattes 互信息、双向局部 CC、位移场复合与求逆，小型几何矩阵、滤波系数和优化器控制留在 CPU 端（需要时以 FP64 计算）。`common.cuh` 沿用 FP32 的采样范围和边界规则。
 
