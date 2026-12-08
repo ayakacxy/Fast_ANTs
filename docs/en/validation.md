@@ -46,7 +46,7 @@ Per-run metrics and provenance: [Linux data](../assets/benchmarks/v0.4.0-linux-c
 
 ## Native macOS MRI results
 
-[10-thread macOS benchmark](performance.md#macos-metal-and-cpu-10-threads) (single run per engine):
+[10-thread macOS benchmark](performance.md#macos-metal-and-cpu-10-threads) (Metal FP32: median of two runs; CPU: single runs):
 
 | Engine | Foreground NCC | Mean landmark error / mm | Minimum forward or inverse Jacobian | Maximum inverse-consistency RMS / mm |
 | --- | ---: | ---: | ---: | ---: |

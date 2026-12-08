@@ -36,13 +36,13 @@ Fast ANTs 用 Python 实现了 ANTs/ITK 的刚体 → 仿射 → greedy SyN 配�
 | Linux · RTX 2080 Ti + 双路 Xeon / 32 | CPU FP64 | 37.20 | 10.7× | 0.6644 | 1.434 |
 | Linux · RTX 2080 Ti + 双路 Xeon / 32 | 官方 ANTs FP32 | 334.32 | — | 0.6637 | 1.429 |
 | Linux · RTX 2080 Ti + 双路 Xeon / 32 | 官方 ANTs FP64 | 396.34 | — | 0.6639 | 1.434 |
-| macOS · Apple M5 / 10 | Metal FP32 | **14.28** | **35.5×** | 0.6629 | 1.425 |
+| macOS · Apple M5 / 10 | Metal FP32 | **10.79** | **47.1×** | 0.6629 | 1.425 |
 | macOS · Apple M5 / 10 | CPU FP32 | 40.00 | 12.7× | 0.6642 | 1.441 |
 | macOS · Apple M5 / 10 | CPU FP64 | 53.59 | 9.44× | 0.6644 | 1.434 |
 | macOS · Apple M5 / 10 | 官方 ANTs FP32 | 507.48 | — | 0.6644 | 1.432 |
 | macOS · Apple M5 / 10 | 官方 ANTs FP64 | 505.85 | — | 0.6644 | 1.434 |
 
-- **计时说明**：在预热编译缓存后记录完整进程耗时，涵盖启动、图像读取、配准、GPU 同步与回传、结果写出及内置质量检查。Linux 取两次运行中位数，Windows 与 macOS 为单次运行。Linux 若使用全部 40 颗物理 Xeon 核心（`--cpu-threads 40`），CPU FP32 与 CPU FP64 分别耗时 **31.72 s**（10.5×）和 **29.72 s**（13.3×）。加速比在同一硬件、相同精度下与官方 ANTs 基线对比。
+- **计时说明**：在预热编译缓存后记录完整进程耗时，涵盖启动、图像读取、配准、GPU 同步与回传、结果写出及内置质量检查。Linux 与 macOS Metal 取两次运行中位数，Windows 与 macOS CPU 为单次运行。Linux 若使用全部 40 颗物理 Xeon 核心（`--cpu-threads 40`），CPU FP32 与 CPU FP64 分别耗时 **31.72 s**（10.5×）和 **29.72 s**（13.3×）。加速比在同一硬件、相同精度下与官方 ANTs 基线对比。
 - **质量评估**：Linux、macOS 与各平台官方 ANTs 保存的变换均由统一的 CPU FP64 采样器重新应用后评估。Windows 端全部运行均确认正逆 Jacobian 严格为正（最小值 ≥ 0.161，非正体素数为 0）、全图 NCC 稳定在 0.9176–0.9178，且 CUDA 逆一致性 RMS 为 0.0231 mm；逐项指标与参考基准见[测试与质量评估](docs/zh-CN/validation.md#windows-原始-mri-结果)。平均地标误差取 4 组手动标注对应点在配准后的平均距离；前景归一化互相关（NCC）在固定图像前景区域 $\Omega$（强度高于最小值加上 5% 强度范围的体素）上计算：
 
 ```math

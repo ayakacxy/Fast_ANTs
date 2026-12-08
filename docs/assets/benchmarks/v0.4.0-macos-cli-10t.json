@@ -2,10 +2,14 @@
   "schema_version": 1,
   "release_version": "0.4.0",
   "platform": "macos",
-  "scope": "Single warm-cache fresh-process CLI timing (startup, imports, NIfTI read, registration, GPU sync, built-in QA, NIfTI gzip level 0 write) with inter-run cooldown + CPU FP64 saved-output quality assessment",
+  "scope": "Warm-cache fresh-process CLI timing (startup, imports, NIfTI read, registration, GPU sync, built-in QA, NIfTI gzip level 0 write) with inter-run cooldown + CPU FP64 saved-output quality assessment",
   "measurement": {
-    "runs_per_backend": 1,
-    "warmup_policy": "Existing Numba and Metal compilation caches; OS page cache warmed via input pre-read; 20-25 s inter-backend cooldown"
+    "runs_per_backend": {
+      "metal_fp32": 2,
+      "cpu_fp32": 1,
+      "cpu_fp64": 1
+    },
+    "warmup_policy": "Existing Numba and Metal compilation caches; OS page cache warmed via input pre-read; Metal FP32 executed 1 warmup run plus 2 timed repeats with 25 s inter-run cooldowns"
   },
   "hardware": {
     "model": "Apple M5 (Mac17,3), 10 CPU cores",
@@ -39,8 +43,9 @@
       "backend": "metal",
       "precision": "fp32",
       "threads": 10,
-      "total_process_seconds": 14.279348000010941,
-      "inner_load_register_qa_write_seconds": 14.021199042006629,
+      "warmup_process_seconds": 10.304709416988771,
+      "total_process_seconds": 10.785257895986433,
+      "inner_load_register_qa_write_seconds": 10.51114950000192,
       "package_version": "0.4.0",
       "gzip_output": {
         "backend": "gzip",
@@ -49,51 +54,174 @@
         "compression_level": 0,
         "compression_threads_per_file": 1
       },
-      "builtin_quality": {
-        "nonlinear_inverse_consistency": {
-          "forward_after_inverse": {
-            "common_valid_points": 9830400,
-            "total_points": 9830400,
-            "max_l2_mm": 0.40091675441387414,
-            "rms_l2_mm": 0.02310362689592007,
-            "p99_l2_mm": 0.08368661774299306
+      "runs": [
+        {
+          "tag": "run1",
+          "total_process_seconds": 11.211014916974818,
+          "inner_load_register_qa_write_seconds": 10.952691084006801,
+          "package_version": "0.4.0",
+          "gzip_output": {
+            "backend": "gzip",
+            "executable": null,
+            "version": "1.3.2",
+            "compression_level": 0,
+            "compression_threads_per_file": 1
           },
-          "inverse_after_forward": {
-            "common_valid_points": 9830400,
-            "total_points": 9830400,
-            "max_l2_mm": 0.4725137528492717,
-            "rms_l2_mm": 0.021096291911277994,
-            "p99_l2_mm": 0.07838021131223318
+          "builtin_quality": {
+            "nonlinear_inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.40091675441387414,
+                "rms_l2_mm": 0.02310362689592007,
+                "p99_l2_mm": 0.08368661774299306
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4725137528492717,
+                "rms_l2_mm": 0.021096291911277994,
+                "p99_l2_mm": 0.07838021131223318
+              }
+            },
+            "minimum_nonlinear_jacobian": 0.16374642285122096,
+            "nonpositive_jacobian_points": 0,
+            "output_download_seconds_diagnostic_not_benchmark": 0.0898458750161808,
+            "output_qa_seconds_diagnostic_not_benchmark": 0.2153732080187183,
+            "linear_seconds_diagnostic_not_benchmark": 5.242501125001581,
+            "synchronized_pipeline_seconds_diagnostic_not_benchmark": 9.942384750000201,
+            "total_with_download_and_qa_seconds_diagnostic_not_benchmark": 10.251978792017326,
+            "retained_state_field_bytes": 471859200,
+            "memory_scope": "four retained state fields; not peak process or device memory",
+            "output_data_write_seconds_diagnostic_not_benchmark": 0.13211104201036505
+          },
+          "saved_quality": {
+            "foreground_ncc": 0.6629330016836011,
+            "foreground_normalized_mse": 0.013549040815938194,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 1.4249879796017564,
+              "rms": 1.8630659904273341,
+              "maximum": 3.3924336890448177,
+              "per_point": [
+                3.3924336890448177,
+                0.31173226047861763,
+                1.3765058376060058,
+                0.6192801312775837
+              ]
+            }
+          },
+          "saved_regularity": {
+            "forward_jacobian_minimum": 0.16374642484022928,
+            "forward_nonpositive_jacobian_points": 0,
+            "inverse_jacobian_minimum": 0.18025435092004313,
+            "inverse_nonpositive_jacobian_points": 0,
+            "min_forward_or_inverse_jacobian": 0.16374642484022928,
+            "total_nonpositive_jacobian_points": 0,
+            "all_finite": true,
+            "inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.40091675354990974,
+                "rms_l2_mm": 0.023103626511953117,
+                "p99_l2_mm": 0.0836866093967854
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4725137528003523,
+                "rms_l2_mm": 0.021096291372772982,
+                "p99_l2_mm": 0.07838021328354852
+              }
+            }
           }
         },
-        "minimum_nonlinear_jacobian": 0.16374642285122096,
-        "nonpositive_jacobian_points": 0,
-        "output_download_seconds_diagnostic_not_benchmark": 0.16119941699435003,
-        "output_qa_seconds_diagnostic_not_benchmark": 0.21892458401271142,
-        "linear_seconds_diagnostic_not_benchmark": 6.667936874990119,
-        "synchronized_pipeline_seconds_diagnostic_not_benchmark": 12.840216041979147,
-        "total_with_download_and_qa_seconds_diagnostic_not_benchmark": 13.223822874977486,
-        "retained_state_field_bytes": 471859200,
-        "memory_scope": "four retained state fields; not peak process or device memory",
-        "output_data_write_seconds_diagnostic_not_benchmark": 0.056917082984000444
-      },
-      "saved_quality": {
-        "foreground_ncc": 0.6629329971698525,
-        "foreground_normalized_mse": 0.013549039888758174,
-        "foreground_points": 3236832,
-        "finite": true,
-        "landmark_error_mm": {
-          "mean": 1.4249879796017564,
-          "rms": 1.8630659904273341,
-          "maximum": 3.3924336890448177,
-          "per_point": [
-            3.3924336890448177,
-            0.31173226047861763,
-            1.3765058376060058,
-            0.6192801312775837
-          ]
+        {
+          "tag": "run2",
+          "total_process_seconds": 10.359500874998048,
+          "inner_load_register_qa_write_seconds": 10.06960791599704,
+          "package_version": "0.4.0",
+          "gzip_output": {
+            "backend": "gzip",
+            "executable": null,
+            "version": "1.3.2",
+            "compression_level": 0,
+            "compression_threads_per_file": 1
+          },
+          "builtin_quality": {
+            "nonlinear_inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.40091675441387414,
+                "rms_l2_mm": 0.02310362689592007,
+                "p99_l2_mm": 0.08368661774299306
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4725137528492717,
+                "rms_l2_mm": 0.021096291911277994,
+                "p99_l2_mm": 0.07838021131223318
+              }
+            },
+            "minimum_nonlinear_jacobian": 0.16374642285122096,
+            "nonpositive_jacobian_points": 0,
+            "output_download_seconds_diagnostic_not_benchmark": 0.06116212499910034,
+            "output_qa_seconds_diagnostic_not_benchmark": 0.1925822920165956,
+            "linear_seconds_diagnostic_not_benchmark": 4.999850791995414,
+            "synchronized_pipeline_seconds_diagnostic_not_benchmark": 9.101235874986742,
+            "total_with_download_and_qa_seconds_diagnostic_not_benchmark": 9.356547249975847,
+            "retained_state_field_bytes": 471859200,
+            "memory_scope": "four retained state fields; not peak process or device memory",
+            "output_data_write_seconds_diagnostic_not_benchmark": 0.0891640420013573
+          },
+          "saved_quality": {
+            "foreground_ncc": 0.6629330016836011,
+            "foreground_normalized_mse": 0.013549040815938194,
+            "foreground_points": 3236832,
+            "finite": true,
+            "landmark_error_mm": {
+              "mean": 1.4249879796017564,
+              "rms": 1.8630659904273341,
+              "maximum": 3.3924336890448177,
+              "per_point": [
+                3.3924336890448177,
+                0.31173226047861763,
+                1.3765058376060058,
+                0.6192801312775837
+              ]
+            }
+          },
+          "saved_regularity": {
+            "forward_jacobian_minimum": 0.16374642484022928,
+            "forward_nonpositive_jacobian_points": 0,
+            "inverse_jacobian_minimum": 0.18025435092004313,
+            "inverse_nonpositive_jacobian_points": 0,
+            "min_forward_or_inverse_jacobian": 0.16374642484022928,
+            "total_nonpositive_jacobian_points": 0,
+            "all_finite": true,
+            "inverse_consistency": {
+              "forward_after_inverse": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.40091675354990974,
+                "rms_l2_mm": 0.023103626511953117,
+                "p99_l2_mm": 0.0836866093967854
+              },
+              "inverse_after_forward": {
+                "common_valid_points": 9830400,
+                "total_points": 9830400,
+                "max_l2_mm": 0.4725137528003523,
+                "rms_l2_mm": 0.021096291372772982,
+                "p99_l2_mm": 0.07838021328354852
+              }
+            }
+          }
         }
-      },
+      ],
       "before_identity": {
         "foreground_ncc": 0.17135375768910374,
         "foreground_normalized_mse": 0.03095534437006566,
@@ -108,6 +236,23 @@
             19.363184573815136,
             25.26853800409598,
             21.295454534285152
+          ]
+        }
+      },
+      "saved_quality": {
+        "foreground_ncc": 0.6629330016836011,
+        "foreground_normalized_mse": 0.013549040815938194,
+        "foreground_points": 3236832,
+        "finite": true,
+        "landmark_error_mm": {
+          "mean": 1.4249879796017564,
+          "rms": 1.8630659904273341,
+          "maximum": 3.3924336890448177,
+          "per_point": [
+            3.3924336890448177,
+            0.31173226047861763,
+            1.3765058376060058,
+            0.6192801312775837
           ]
         }
       },
@@ -137,14 +282,14 @@
         }
       },
       "summary": {
-        "median_process_seconds": 14.279348000010941,
-        "median_foreground_ncc": 0.6629329971698525,
+        "median_process_seconds": 10.785257895986433,
+        "median_foreground_ncc": 0.6629330016836011,
         "median_landmark_mean_mm": 1.4249879796017564,
         "minimum_forward_or_inverse_jacobian": 0.16374642484022928,
         "max_nonpositive_jacobian_points": 0,
         "max_inverse_consistency_rms_mm": 0.023103626511953117,
         "official_ants_reference_seconds": 507.48,
-        "speedup_vs_official_ants": 35.53943779503176
+        "speedup_vs_official_ants": 47.053116846547624
       }
     },
     {

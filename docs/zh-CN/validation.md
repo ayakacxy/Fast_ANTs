@@ -46,7 +46,7 @@
 
 ## macOS 原始 MRI 结果
 
-[10 线程 macOS 基准](performance.md#macos-metal-与-cpu10-线程)（各引擎单次运行）：
+[10 线程 macOS 基准](performance.md#macos-metal-与-cpu10-线程)（Metal FP32 取两次运行中位数，CPU 为单次运行）：
 
 | 引擎 | 前景 NCC | 平均地标误差 / mm | 正逆 Jacobian 最小值 | 最大逆一致性 RMS / mm |
 | --- | ---: | ---: | ---: | ---: |

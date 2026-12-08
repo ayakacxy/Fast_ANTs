@@ -2,13 +2,9 @@
 
 [English](../en/performance.md) · [简体中文](performance.md) · [文档](index.md)
 
-所有基准测试均采用 [`brain-syn` 预设](#配准参数)，将 IXI012-HH-1211 配准到 IXI002-Guys-0828（256×256×150 T1 MRI）。加速比在同一硬件、相同精度下计算：FP32 对应官方 ANTs `--float 1`，FP64 对应 `--float 0`。
-
-耗时记录完整进程时间，包括启动、模块导入、图像读取、刚体/仿射/SyN 配准、GPU 同步与回传、结果写出以及 Fast ANTs 内置质量检查（官方 ANTs 使用默认写出，不执行这项额外检查）。配准质量在计时结束后由同一 CPU FP64 采样器统一评估，详见[测试与质量评估](validation.md)。
-
 所有基准测试均采用 [`brain-syn` 预设](#配准参数)，将 IXI012-HH-1211 配准到 IXI002-Guys-0828（256×256×150 T1 MRI）。加速比在同一硬件、相同浮点精度下计算：FP32 对应官方 ANTs `--float 1`，FP64 对应 `--float 0`。
 
-表格报告预热编译缓存后的完整进程墙钟耗时，涵盖启动、图像读取、刚体／仿射／SyN 配准、GPU 同步与回传、结果写出及内置质量检查。Linux 32 线程取两次运行中位数，Windows、Linux 40 核与 macOS 取单次运行。保存变换的质量评估见[测试与质量评估](validation.md)，逐次环境与系统信息记录在对应数据文件中。
+表格报告预热编译缓存后的完整进程耗时，涵盖启动、图像读取、刚体／仿射／SyN 配准、GPU 同步与回传、结果写出及内置质量检查（官方 ANTs 使用默认写出，不执行这项额外检查）。Linux 32 线程与 macOS Metal 取两次运行中位数，Windows、Linux 40 核与 macOS CPU 取单次运行。保存变换的质量评估见[测试与质量评估](validation.md)，逐次环境与系统信息记录在对应数据文件中。
 
 ## Windows CUDA 与 CPU，16 线程
 
@@ -50,13 +46,13 @@ Fast ANTs v0.4.0，macOS 27.2.1 arm64；Apple M5（Mac17,3，10 核）。配准�
 
 | 后端 | 完整流程耗时 / s | 相对 ANTs 加速比 |
 | --- | ---: | ---: |
-| Metal FP32 | **14.28** | **35.5×** |
+| Metal FP32 | **10.79** | **47.1×** |
 | CPU FP32 | **40.00** | **12.7×** |
 | CPU FP64 | **53.59** | **9.44×** |
 | ANTs FP32 | 507.48 | — |
 | ANTs FP64 | 505.85 | — |
 
-在已预热编译缓存及系统文件页缓存下于独立进程中顺序测得。
+在已预热编译缓存及系统文件页缓存下于独立进程中顺序测得（Metal FP32 取两次运行中位数，CPU 为单次运行）。
 
 [v0.4.0 macOS 数据](../assets/benchmarks/v0.4.0-macos-cli-10t.json) · [macOS ANTs 基线](../assets/benchmarks/v0.1.0-native.json) · [macOS 质量结果](validation.md#macos-原始-mri-结果)
 

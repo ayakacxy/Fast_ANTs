@@ -10,7 +10,7 @@ Performance optimizations across CPU FP32, CPU FP64, NVIDIA CUDA FP32, and Apple
 
 - **Windows (i5-14400F + RTX 4060 Ti, 16 threads)**: CUDA FP32 **6.10 s** (86.0× vs ANTs FP32; -18% vs v0.3.0), CPU FP32 **63.39 s** (8.27×; -17%), CPU FP64 **67.76 s** (7.92×; -28%).
 - **Linux (dual Xeon Gold 6230 + RTX 2080 Ti, 32 threads)**: CUDA FP32 **5.33 s** (62.7× vs ANTs FP32; -35% vs v0.2.0), CPU FP32 **36.54 s** (9.15×; -29%), CPU FP64 **37.20 s** (10.7×; 2.30× faster than v0.2.0). At 40 physical cores, CPU FP32 and CPU FP64 reach **31.72 s** (10.5×) and **29.72 s** (13.3×).
-- **macOS (Apple M5, 10 threads)**: Metal FP32 **14.28 s** (35.5× vs ANTs FP32; -6.9% vs v0.1.0), CPU FP32 **40.00 s** (12.7×; -6.0%), CPU FP64 **53.59 s** (9.44×; -11.3%).
+- **macOS (Apple M5, 10 threads)**: Metal FP32 **10.79 s** (47.1× vs ANTs FP32; -29.7% vs v0.1.0), CPU FP32 **40.00 s** (12.7×; -6.0%), CPU FP64 **53.59 s** (9.44×; -11.3%).
 
 ### Backend improvements
 

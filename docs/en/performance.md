@@ -4,7 +4,7 @@
 
 All benchmarks register IXI012-HH-1211 to IXI002-Guys-0828 (256×256×150 T1 MRI) using the [`brain-syn` preset](#registration-parameters). Speedups are computed at matching floating-point precision against official ANTs on the same host (FP32 vs `--float 1`, FP64 vs `--float 0`).
 
-Reported times cover complete fresh-process execution from launch through image loading, rigid/affine/SyN registration, GPU synchronization and downloads, output writing, and built-in quality summaries. Linux 32-thread Fast ANTs timings report medians of two runs after warmup; Windows, Linux 40-core, and macOS v0.4.0 CLI timings report single runs with warmed compilation caches. Saved-transform quality metrics are evaluated separately via a unified CPU FP64 sampler in [Testing and quality assessment](validation.md), and full per-run metadata is recorded in the linked JSON files.
+Reported times cover complete fresh-process execution from launch through image loading, rigid/affine/SyN registration, GPU synchronization and downloads, output writing, and built-in quality summaries. Linux 32-thread and macOS Metal timings report medians of two runs after warmup; Windows, Linux 40-core, and macOS CPU timings report single runs with warmed compilation caches. Saved-transform quality metrics are evaluated separately via a unified CPU FP64 sampler in [Testing and quality assessment](validation.md), and full per-run metadata is recorded in the linked JSON files.
 
 ## Windows CUDA and CPU, 16 threads
 
@@ -46,13 +46,13 @@ Fast ANTs v0.4.0 on macOS 27.2.1 arm64 with Apple M5 (Mac17,3, 10 CPU cores). Re
 
 | Backend | Complete process / s | Speedup vs ANTs |
 | --- | ---: | ---: |
-| Metal FP32 | **14.28** | **35.5×** |
+| Metal FP32 | **10.79** | **47.1×** |
 | CPU FP32 | **40.00** | **12.7×** |
 | CPU FP64 | **53.59** | **9.44×** |
 | ANTs FP32 | 507.48 | — |
 | ANTs FP64 | 505.85 | — |
 
-Measured sequentially in fresh processes with warmed compilation and OS file caches.
+Measured sequentially in fresh processes with warmed compilation and OS file caches (Metal FP32: median of two runs; CPU: single runs).
 
 [v0.4.0 macOS data](../assets/benchmarks/v0.4.0-macos-cli-10t.json) · [macOS ANTs baseline](../assets/benchmarks/v0.1.0-native.json) · [macOS quality results](validation.md#native-macos-mri-results)
 
