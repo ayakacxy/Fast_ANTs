@@ -8,6 +8,7 @@ Fast ANTs separates shared image geometry, configuration, and host-side optimiza
 
 ```text
 src/fast_ants/
+├── _kernels.py           # Packaged .cuh / .metal kernel source loader
 ├── api.py, cli.py, progress.py
 ├── core/                 # Images, grids, transforms, configuration, results
 ├── io/                   # NIfTI and transform I/O
@@ -17,14 +18,14 @@ src/fast_ants/
 │   │   ├── common/
 │   │   ├── fp64/
 │   │   └── fp32/
-│   ├── cuda/             # CuPy runtime, CUDA kernels, registration stages
+│   ├── cuda/             # CuPy runtime, standalone kernels/*.cuh, registration stages
 │   └── metal/
-│       ├── runtime.py, types.py, ops.py
+│       ├── runtime.py, types.py, ops.py, kernels/*.metal
 │       ├── registration.py, linear.py, syn.py
 │       ├── images.py, filtering.py, preparation.py
-│       ├── metrics/mattes/
-│       ├── metrics/cc/
-│       └── fields/
+│       ├── metrics/mattes/  # Python wrappers + kernels/*.metal
+│       ├── metrics/cc/      # Python wrappers + kernels/*.metal
+│       └── fields/          # Python wrappers + kernels/*.metal
 ├── quality/
 └── presets/
 ```
@@ -69,7 +70,7 @@ Source: [CPU FP64](../../src/fast_ants/backends/cpu/fp64), [CPU FP32](../../src/
 
 ## Metal operators
 
-[`MetalContext`](../../src/fast_ants/backends/metal/runtime.py) manages custom Metal kernel compilation, dispatch, device arrays, asynchronous submission, and host/device transfers. [Device types](../../src/fast_ants/backends/metal/types.py) pair arrays with `Grid` metadata, and [`MetalOps`](../../src/fast_ants/backends/metal/ops.py) combines image, CC, field, and SyN operations.
+[`MetalContext`](../../src/fast_ants/backends/metal/runtime.py) manages custom Metal kernel compilation (loading standalone `.metal` sources from each submodule's `kernels/` package via `_kernels.py`), dispatch, device arrays, asynchronous submission, and host/device transfers. [Device types](../../src/fast_ants/backends/metal/types.py) pair arrays with `Grid` metadata, and [`MetalOps`](../../src/fast_ants/backends/metal/ops.py) combines image, CC, field, and SyN operations.
 
 Mattes MI is split into sampling, histogram construction, derivatives, and GPU finalization. Local CC provides short-window, shared-memory tiled, and general neighbourhood paths. Images and fields remain on the GPU throughout registration, with the host handling small geometry calculations and optimizer decisions; final arrays are downloaded for output writing and CPU quality checks.
 
@@ -77,7 +78,7 @@ See [Implementation optimizations](optimizations.md) for kernel-level details.
 
 ## CUDA operators and registration
 
-[`CUDAContext`](../../src/fast_ants/backends/cuda/runtime.py) manages CuPy device arrays, custom CUDA kernel compilation and dispatch, synchronization, and host/device transfers. [Device types](../../src/fast_ants/backends/cuda/types.py) pair contiguous FP32 images and fields with shared `Grid` metadata, and [`CUDAImageOps`](../../src/fast_ants/backends/cuda/images.py) handles uploads/downloads, normalization, trilinear/nearest-neighbour sampling, and physical gradients.
+[`CUDAContext`](../../src/fast_ants/backends/cuda/runtime.py) manages CuPy device arrays, custom CUDA kernel compilation (loading standalone `.cuh` sources from each submodule's `kernels/` package via `_kernels.py`) and dispatch, synchronization, and host/device transfers. [Device types](../../src/fast_ants/backends/cuda/types.py) pair contiguous FP32 images and fields with shared `Grid` metadata, and [`CUDAImageOps`](../../src/fast_ants/backends/cuda/images.py) handles uploads/downloads, normalization, trilinear/nearest-neighbour sampling, and physical gradients.
 
 [`CUDAOps`](../../src/fast_ants/backends/cuda/ops.py) and [`register_cuda`](../../src/fast_ants/backends/cuda/registration.py) run Gaussian filtering, Mattes MI, paired local CC, field composition, and field inversion in FP32 on the GPU while keeping small geometry matrices, filter coefficients, and optimizer controls on the CPU (in FP64 where needed). `common.cuh` matches the FP32 sampling support and boundary rules.
 

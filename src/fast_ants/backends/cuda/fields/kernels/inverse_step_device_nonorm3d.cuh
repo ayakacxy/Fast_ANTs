@@ -1,0 +1,16 @@
+int3 n = make_int3(meta[0], meta[1], meta[2]);
+int px = int(blockIdx.x * blockDim.x + threadIdx.x);
+int py = int(blockIdx.y * blockDim.y + threadIdx.y);
+int pz = int(blockIdx.z * blockDim.z + threadIdx.z);
+if (px >= n.x || py >= n.y || pz >= n.z) return;
+unsigned int i = idx(px, py, pz, n);
+unsigned int N = static_cast<unsigned int>(n.x) * n.y * n.z;
+float r0 = residual[i], r1 = residual[N + i], r2 = residual[2u * N + i];
+float s0 = r0 / spacing[0], s1 = r1 / spacing[1], s2 = r2 / spacing[2];
+float norm = sqrtf(s0 * s0 + s1 * s1 + s2 * s2);
+float maximum = controls[2u * meta[4] + 1u], eps = params[0];
+float factor = norm > eps * maximum ? eps * maximum / norm : 1.0f;
+bool bnd = meta[3] && (px == 0 || py == 0 || pz == 0 || px == n.x - 1 || py == n.y - 1 || pz == n.z - 1);
+out0[i] = bnd ? 0.0f : current[i] - r0 * factor * eps;
+out0[N + i] = bnd ? 0.0f : current[N + i] - r1 * factor * eps;
+out0[2u * N + i] = bnd ? 0.0f : current[2u * N + i] - r2 * factor * eps;

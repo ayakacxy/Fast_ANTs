@@ -1,5 +1,6 @@
 """Symmetric CUDA updates and level convergence orchestration."""
 import numpy as np
+from fast_ants._kernels import load_kernel
 from fast_ants.pipeline.convergence import WindowConvergence
 from fast_ants.backends.cuda.runtime import cp
 from fast_ants.core.state import SyNState
@@ -47,10 +48,10 @@ class CUDASyNOps:
             if mask is not None:
                 sampled=self.pull(mask,state.grid,field,linear,nearest=True).data
                 if valid is None:
-                    valid=self.context.call('mask_valid','out0[i]=data[i]!=0;',
+                    valid=self.context.call('mask_valid',load_kernel(__package__,'mask_valid.cuh'),
                         {'data':sampled},[sampled.shape],sampled.size,[cp.bool_])
                 else:
-                    valid=self.context.call('mask_and','out0[i]=valid[i]&&data[i]!=0;',
+                    valid=self.context.call('mask_and',load_kernel(__package__,'mask_and.cuh'),
                         {'data':sampled,'valid':valid},[sampled.shape],sampled.size,[cp.bool_])
         fm,mf=self.cc_pair(fmid,mmid,radius,valid,
             _defer_control=not capture and not _reference_inversions)

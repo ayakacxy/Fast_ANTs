@@ -6,6 +6,7 @@ transport preserves FP32 bits and integer counts; it does not emulate precision.
 from dataclasses import dataclass
 import math
 import numpy as np
+from fast_ants._kernels import load_kernel
 from fast_ants.backends.metal.runtime import mx
 
 @dataclass(frozen=True)
@@ -39,31 +40,19 @@ def fixed_bin_plan(ctx, bin_indices, bins, tile=2048):
         raise ValueError('Fixed-bin sample count must fit positive uint32')
     bins, tile = int(bins), int(tile)
     tiles = math.ceil(size / tile)
-    counts = ctx.call('grouped_fixed_bin_counts', '''
-      uint task=thread_position_in_grid.x,B=meta[1],row=task%B,tile=task/B;
-      uint count=0,begin=tile*meta[2],end=begin+metal::min(meta[2],meta[0]-begin);
-      for(uint n=begin;n<end;n++)if(uint(bin_indices[n])==row)count++;
-      out0[task]=count;''',
+    counts = ctx.call('grouped_fixed_bin_counts',
+      load_kernel(__package__, 'grouped_fixed_bin_counts.metal'),
       {'bin_indices': bin_indices, 'meta': ctx.meta(size, bins, tile)},
       [(tiles, bins)], tiles*bins, [mx.uint32])
-    local_offsets, row_counts = ctx.call('grouped_fixed_bin_row_prefix', '''
-      uint row=thread_position_in_grid.x,B=meta[0],count=0;
-      for(uint tile=0;tile<meta[1];tile++){
-        uint i=tile*B+row;out0[i]=count;count+=counts[i];
-      }
-      out1[row]=count;''',
+    local_offsets, row_counts = ctx.call('grouped_fixed_bin_row_prefix',
+      load_kernel(__package__, 'grouped_fixed_bin_row_prefix.metal'),
       {'counts': counts, 'meta': ctx.meta(bins, tiles)},
       [(tiles, bins), (bins,)], bins, [mx.uint32, mx.uint32])
-    offsets = ctx.call('grouped_fixed_bin_row_offsets', '''
-      uint count=0;
-      for(uint row=0;row<meta[0];row++){out0[row]=count;count+=counts[row];}
-      out0[meta[0]]=count;''',
+    offsets = ctx.call('grouped_fixed_bin_row_offsets',
+      load_kernel(__package__, 'grouped_fixed_bin_row_offsets.metal'),
       {'counts': row_counts, 'meta': ctx.meta(bins)}, [(bins+1,)], 1, [mx.uint32])
-    indices = ctx.call('grouped_fixed_bin_scatter', '''
-      uint task=thread_position_in_grid.x,B=meta[1],row=task%B,tile=task/B;
-      uint target=offsets[row]+local_offsets[task];
-      uint begin=tile*meta[2],end=begin+metal::min(meta[2],meta[0]-begin);
-      for(uint n=begin;n<end;n++)if(uint(bin_indices[n])==row)out0[target++]=n;''',
+    indices = ctx.call('grouped_fixed_bin_scatter',
+      load_kernel(__package__, 'grouped_fixed_bin_scatter.metal'),
       {'bin_indices': bin_indices, 'offsets': offsets, 'local_offsets': local_offsets,
        'meta': ctx.meta(size, bins, tile)}, [(size,)], tiles*bins, [mx.uint32])
     return FixedBinPlan(indices, offsets, size, bins, tile)
@@ -111,33 +100,7 @@ def histograms(ctx, plan, moving, valid, intensity, bin_indices, bin_fractions,
     # greatly (especially the background bin); grouping row/part/channel
     # prevents one long row from leaving unrelated short-row lanes idle.
     # Output addresses and every cell's sample/merge order stay unchanged.
-    source = '''
-      uint task=thread_position_in_grid.x,B=meta[0],P=meta[1],K=P+1;
-      uint channel=task%K,part=(task/K)%meta[2],row=task/(meta[2]*K);
-      uint base=part*B*B*K;
-      for(uint j=0;j<B;j++){
-        uint q=base+(row*B+j)*K+channel;out0[q]=0;out1[q]=0;
-      }
-      uint row_begin=offsets[row],length=offsets[row+1]-row_begin;
-      uint block=length/meta[2]+uint(length%meta[2]!=0);
-      uint begin=row_begin+metal::min(length,part*block);
-      uint end=begin+metal::min(block,row_begin+length-begin),count=0;
-      for(uint logical=begin;logical<end;logical++){
-        uint n=indices[logical];
-        if(!valid[n]||moving[n]<ranges[0]||moving[n]>ranges[1])continue;
-        if(channel==0)count++;
-        int mi=bin_indices[n];
-        for(int j=mi-1;j<mi+3;j++){
-          float argument=float(j-mi)-bin_fractions[n];
-          float value;
-          if(channel==0)value=cubic(argument);
-          else value=intensity[n*P+channel-1]*cubic_derivative(argument);
-          uint q=base+(row*B+uint(j))*K+channel;
-          float2 total=compensated(float2(out0[q],out1[q]),value);
-          out0[q]=total.x;out1[q]=total.y;
-        }
-      }
-      if(channel==0)out2[part*B+row]=count;'''
+    source = load_kernel(__package__, 'grouped_histogram_channels.metal')
     name = 'grouped_histogram_channels'
     if weights is not None:
         inputs['weights'] = weights
@@ -147,17 +110,12 @@ def histograms(ctx, plan, moving, valid, intensity, bin_indices, bin_fractions,
     sums, corrections, counts = ctx.call(name, source, inputs,
         [shape, shape, (parts, bins)], parts*bins*channels,
         [mx.float32, mx.float32, mx.uint32])
-    merged = ctx.call('grouped_histogram_merge', '''
-      uint i=thread_position_in_grid.x,S=meta[0];float2 total=float2(0);
-      for(uint part=0;part<meta[1];part++)total=compensated(total,data[part*S+i]);
-      out0[i]=total.x;''',
+    merged = ctx.call('grouped_histogram_merge',
+      load_kernel(__package__, 'grouped_histogram_merge.metal'),
       {'data': sums, 'meta': ctx.meta(bins*bins*channels, parts)},
       [(bins, bins, channels)], bins*bins*channels)
-    merged_counts = ctx.call('grouped_histogram_counts', '''
-      uint row=thread_position_in_grid.x,B=meta[0],count=0;
-      if(row<B){for(uint part=0;part<meta[1];part++)count+=counts[part*B+row];}
-      else{for(uint part=0;part<meta[1];part++)for(uint r=0;r<B;r++)count+=counts[part*B+r];}
-      out0[row]=count;''',
+    merged_counts = ctx.call('grouped_histogram_counts',
+      load_kernel(__package__, 'grouped_histogram_counts.metal'),
       {'counts': counts, 'meta': ctx.meta(bins, parts)}, [(bins+1,)], bins+1, [mx.uint32])
     data = ctx.control(merged, 'mattes_histogram', bins*bins*13)
     count = ctx.control(merged_counts, 'mattes_counts', bins+1)
@@ -225,31 +183,7 @@ def merge_task_controls(ctx, sums, counts, badflags, tasks, bins, parameters):
     bad_size = badflags.size
     bad_blocks = (bad_size + 255) // 256
     packed_size = size + bins + 1 + bad_blocks
-    source = '''
-      uint i = thread_position_in_grid.x;
-      uint B = meta[0], K = meta[1], S = meta[2], BK = B * K;
-      if (i < S) {
-        uint row = i / BK, col = i % BK;
-        uint t0 = row_offsets[row], t1 = row_offsets[row + 1u];
-        float2 total = float2(0);
-        for (uint t = t0; t < t1; t++)
-          total = compensated(total, data[t * BK + col]);
-        out0[i] = as_type<uint>(total.x);
-      } else if (i < S + B + 1u) {
-        uint j = i - S, total = 0;
-        if (j < B) {
-          uint t0 = row_offsets[j], t1 = row_offsets[j + 1u];
-          for (uint t = t0; t < t1; t++) total += counts[t];
-        } else {
-          for (uint t = 0; t < meta[3]; t++) total += counts[t];
-        }
-        out0[i] = total;
-      } else {
-        uint begin = (i - S - B - 1u) * 256u, flag = 0;
-        for (uint j = begin; j < metal::min(meta[4], begin + 256u); j++)
-          flag |= badflags[j];
-        out0[i] = flag;
-      }'''
+    source = load_kernel(__package__, 'task_packed_controls32.metal')
     packed = ctx.call(
         'task_packed_controls32',
         source,
@@ -282,12 +216,9 @@ def merge_histogram_controls(ctx, sums, counts, bins, parameters, chunks, *,
     if derive_total_from_rows and sample_count is not None:
         raise ValueError('Independent MI rows cannot use global sample-count partitioning')
     inputs={'data':sums,'counts':counts}
-    prefix='uint active=meta[1];'
     name='histogram_packed_controls32'
     if sample_count is not None:
         inputs['sample_count']=sample_count
-        prefix=('uint N=sample_count[0],block=metal::max(2048u,(N+127u)/128u);'
-                'uint active=(N+block-1u)/block;')
         name+='_indexed'
     bad_size=0 if badflags is None else badflags.size
     bad_blocks=(bad_size+255)//256
@@ -297,33 +228,12 @@ def merge_histogram_controls(ctx, sums, counts, bins, parameters, chunks, *,
         inputs['badflags']=badflags
         name+='_checked'
     inputs['meta']=ctx.meta(size,chunks,bins,bad_size)
-    source=prefix+'''
-      uint i=thread_position_in_grid.x,S=meta[0],B=meta[2];
-      if(i<S){
-        float2 total=float2(0);
-        for(uint c=0;c<active;c++)total=compensated(total,data[c*S+i]);
-        out0[i]=as_type<uint>(total.x);
-      }else if(i<S+B+1u){
-        uint j=i-S,total=0;
-        for(uint c=0;c<active;c++)total+=counts[c*(B+1u)+j];
-        out0[i]=total;
-      }'''
     if derive_total_from_rows:
-        source=source.replace(
-            'for(uint c=0;c<active;c++)total+=counts[c*(B+1u)+j];',
-            '''if(j<B){
-          for(uint c=0;c<active;c++)total+=counts[c*(B+1u)+j];
-        }else{
-          for(uint c=0;c<active;c++)
-            for(uint row=0;row<B;row++)total+=counts[c*(B+1u)+row];
-        }''')
         name+='_fixed_rows'
-    if badflags is not None:
-        source+='''else{
-          uint begin=(i-S-B-1u)*256u,flag=0;
-          for(uint j=begin;j<metal::min(meta[3],begin+256u);j++)flag|=badflags[j];
-          out0[i]=flag;
-        }'''
+    source=(f'#define INDEXED {1 if sample_count is not None else 0}\n'
+            f'#define DERIVE_TOTAL {1 if derive_total_from_rows else 0}\n'
+            f'#define HAS_BADFLAGS {1 if badflags is not None else 0}\n'
+            + load_kernel(__package__, 'histogram_packed_controls32.metal'))
     packed_size=size+bins+1+bad_blocks
     packed=ctx.call(name,source,inputs,[(packed_size,)],packed_size,[mx.uint32])
     if return_device:

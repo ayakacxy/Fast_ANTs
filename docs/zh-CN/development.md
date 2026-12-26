@@ -66,4 +66,4 @@ python -B scripts/maintenance/check_markdown_links.py
 python -m build
 ```
 
-Markdown 格式检查依赖 Node.js，规则定义在 `.markdownlint-cli2.jsonc`。打包发布前请确认 wheel 包含 `common.metal`、`common.cuh` 和预设 JSON，不含影像数据、生成结果与缓存，且完整保留 [NOTICE](../../licenses/NOTICE.zh-CN.md) 与上游许可证文件。
+Markdown 格式检查依赖 Node.js，规则定义在 `.markdownlint-cli2.jsonc`。打包发布前请确认 wheel 包含全部 `.metal` 与 `.cuh` 内核源码（含 `common.metal`、`common.cuh` 及各后端子模块 `kernels/` 目录下的内核文件）和预设 JSON，不含影像数据、生成结果与缓存，且完整保留 [NOTICE](../../licenses/NOTICE.zh-CN.md) 与上游许可证文件。

@@ -1,5 +1,6 @@
 """Geometry-aware local CC dispatch and independent score controls."""
 import numpy as np
+from fast_ants._kernels import load_kernel
 from fast_ants.backends.metal.runtime import mx
 from fast_ants.backends.metal import dense
 from fast_ants.backends.metal.types import MetalField
@@ -13,7 +14,7 @@ class MetalCCOps:
         if not fixed.grid.same_geometry(moving.grid):raise ValueError('CC grid mismatch')
         if not isinstance(radius,int) or radius<0:raise ValueError('CC radius must be a nonnegative integer')
         if valid is None:
-            valid=self.context.call('valid_ones','out0[thread_position_in_grid.x]=true;',{},
+            valid=self.context.call('valid_ones',load_kernel(__package__, 'valid_ones.metal'),{},
                                     [fixed.data.shape],fixed.data.size,[mx.bool_])
         if valid.dtype!=mx.bool_ or valid.shape!=fixed.data.shape:raise ValueError('CC validity grid/type mismatch')
         update,value,count=dense.cc(self.context,fixed.data,moving.data,self.gradient(moving),valid,radius)
@@ -32,7 +33,7 @@ class MetalCCOps:
                 None if axial else self.gradient(moving),
                 radius,shift=shift,spacing=spacing)
         if valid is None:
-            valid=self.context.call('valid_ones','out0[thread_position_in_grid.x]=true;',{},
+            valid=self.context.call('valid_ones',load_kernel(__package__, 'valid_ones.metal'),{},
                                     [fixed.data.shape],fixed.data.size,[mx.bool_])
         if 'cc_window_stats' in self.context.optimizations:
             from fast_ants.backends.metal.metrics.cc.window import cc_pair as window_cc_pair

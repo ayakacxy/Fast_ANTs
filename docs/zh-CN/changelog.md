@@ -2,6 +2,16 @@
 
 [English](../en/changelog.md) · [简体中文](changelog.md)
 
+## 0.5.0
+
+重构 CUDA 与 Metal 后端的代码组织方式，将全部内嵌在 Python 模块中的 GPU 内核源码抽离为按子模块存放的独立 `.cuh` 与 `.metal` 文件，改善代码可读性、维护性与后续拓展性；算法逻辑、命令行与 Python 接口及各平台性能表现均与 v0.4.0 保持一致。
+
+### 代码结构与打包改进
+
+- **外置 GPU 内核源码**：将 81 个 CUDA 内核文件（`.cuh`）与 115 个 Metal 内核文件（`.metal`）从 Python 模块拆分至 `backends/cuda/` 和 `backends/metal/` 下的 8 个 `kernels/` 子包（覆盖基础算子、`fields/`、`metrics/cc/` 与 `metrics/mattes/`），并移除旧的 `fields/kernels.py` 字符串容器模块。
+- **统一内核加载器**：新增 `fast_ants._kernels.load_kernel`，基于 `importlib.resources` 与 `functools.lru_cache` 按需加载随包分发的内核源码。
+- **打包与文档同步**：更新 `pyproject.toml`（`package-data`）、`MANIFEST.in`、[代码结构](architecture.md)与[开发指南](development.md)，确保 wheel 与源码发行包完整包含所有独立 `.metal`、`.cuh` 与 `.cu` 文件。
+
 ## 0.4.0
 
 全面优化 CPU FP32、CPU FP64、NVIDIA CUDA FP32 与 Apple Metal FP32 四个计算后端的核心算子与调度流水线，在保证配准精度与形变正则性的前提下显著缩短端到端运行耗时。

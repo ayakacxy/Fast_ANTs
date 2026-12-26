@@ -7,23 +7,11 @@ boundary. This module performs no image-grid conversion or interpolation.
 
 import numpy as np
 
+from fast_ants._kernels import load_kernel
 from fast_ants.backends.metal.runtime import mx
 
 
-_MAP_COMPONENTS_SOURCE = '''
-  uint i=thread_position_in_grid.x;
-  float3 p=float3(points[3*i],points[3*i+1],points[3*i+2]);
-  for(uint k=0;k<meta[0];k++){
-    float3 q;
-    for(uint c=0;c<3;c++){
-      float sum=0.0f;
-      for(uint j=0;j<3;j++)sum=metal::fma(matrices[k*12+c*4+j],p[j],sum);
-      q[c]=sum+matrices[k*12+c*4+3];
-    }
-    p=q;
-  }
-  for(uint c=0;c<3;c++)out0[3*i+c]=p[c];
-'''
+_MAP_COMPONENTS_SOURCE = load_kernel(__package__, 'map_world_components32.metal')
 
 
 def map_world_components32(ctx, points32, matrices32):
@@ -59,8 +47,8 @@ def map_world_components32(ctx, points32, matrices32):
     if count == 0:
         return points32
     if components == 0:
-        return ctx.call('copy_world_points32', '''uint i=thread_position_in_grid.x;
-          for(uint c=0;c<3;c++)out0[3*i+c]=points[3*i+c];''',
+        return ctx.call('copy_world_points32',
+          load_kernel(__package__, 'copy_world_points32.metal'),
           {'points': points32}, [points32.shape], count)
     matrices = ctx.upload(matrices32, 'affine_components') if host_matrices else matrices32
     return ctx.call('map_world_components32', _MAP_COMPONENTS_SOURCE,

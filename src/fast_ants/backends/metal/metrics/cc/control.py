@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from fast_ants._kernels import load_kernel
 from fast_ants.core.results import NoValidSamplesError
 
 
@@ -10,7 +11,7 @@ class PendingCCScore:
         from fast_ants.backends.metal.runtime import mx
         self.ctx=ctx;self.result=None
         self.packet=ctx.call('cc_packed_control32',
-            'uint i=thread_position_in_grid.x;out0[i]=i==0u?as_type<uint>(value[0]):count[0];',
+            load_kernel(__package__, 'cc_packed_control32.metal'),
             {'value':value,'count':count},[(2,)],2,[mx.uint32])
 
     def resolve(self):

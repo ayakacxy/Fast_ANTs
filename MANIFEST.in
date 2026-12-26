@@ -10,7 +10,7 @@ recursive-include docs/assets *.json *.svg
 recursive-include configs *.md
 recursive-include examples *.py
 recursive-include environments *.yml
-recursive-include src/fast_ants *.metal *.cuh *.json
+recursive-include src/fast_ants *.metal *.cuh *.cu *.json
 prune reference
 prune templates
 prune validation

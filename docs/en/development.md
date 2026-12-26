@@ -66,4 +66,4 @@ python -B scripts/maintenance/check_markdown_links.py
 python -m build
 ```
 
-Markdown lint requires Node.js and follows `.markdownlint-cli2.jsonc`. Before releasing, verify that the built wheel bundles `common.metal`, `common.cuh`, and the preset JSON files, excludes MRI datasets, generated outputs, and caches, and retains [NOTICE](../../licenses/NOTICE.md) and upstream license files.
+Markdown lint requires Node.js and follows `.markdownlint-cli2.jsonc`. Before releasing, verify that the built wheel bundles all `.metal` and `.cuh` kernel sources (including `common.metal`, `common.cuh`, and each backend submodule's `kernels/` files) together with the preset JSON files, excludes MRI datasets, generated outputs, and caches, and retains [NOTICE](../../licenses/NOTICE.md) and upstream license files.

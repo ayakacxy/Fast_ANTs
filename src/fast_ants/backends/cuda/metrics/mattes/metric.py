@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from fast_ants._kernels import load_kernel
 from fast_ants.backends.cuda.runtime import cp, DTYPES, _kernel, _kernel_custom
 from fast_ants.backends.cuda.types import CUDAImage
 from fast_ants.backends.cuda.metrics.mattes.background import zero_support32
@@ -105,15 +106,12 @@ class _MattesGraph:
 
 def index_points(ctx,shape):
     nz,ny,nx=shape;count=nx*ny*nz
-    return ctx.call('mattes_index_points','''int3 p=xyz(i,make_int3(meta[0],meta[1],meta[2]));
-      out0[3*i]=float(p.x);out0[3*i+1]=float(p.y);out0[3*i+2]=float(p.z);''',
+    return ctx.call('mattes_index_points',load_kernel(__package__,'mattes_index_points.cuh'),
       {'meta':ctx.meta(nx,ny,nz)},[(count,3)],count)
 
 
 def affine(ctx,points,linear,offset,center):
-    return ctx.call('mattes_point_affine','''for(int c=0;c<3;c++){
-      float value=offset[c];for(int j=0;j<3;j++)value+=linear[c*3+j]*(points[3*i+j]-center[j]);
-      out0[3*i+c]=value;}''',
+    return ctx.call('mattes_point_affine',load_kernel(__package__,'mattes_point_affine.cuh'),
       {'points':points,'linear':ctx.upload(linear),'offset':ctx.upload(offset),'center':ctx.upload(center)},
       [points.shape],points.shape[0])
 
@@ -124,20 +122,7 @@ def local_mapping(ctx,points,linear,offset,center):
             np.any(np.abs(integer)>2**30) or np.any(np.abs(integer_offset)>2**30)):
         raise ValueError('CUDA sample geometry exceeds integer index range')
     integer=integer.astype(np.int32);integer_offset=integer_offset.astype(np.int32)
-    return ctx.call('mattes_local_mapping','''
-      for(int j=0;j<3;j++){
-        float q=points[3*i+j]-center[j];
-        if(!isfinite(q)||fabsf(q)>1073741824.0f){
-          for(int c=0;c<3;c++){out0[3*i+c]=1073741824;out1[3*i+c]=0;}return;}}
-      for(int c=0;c<3;c++){
-      long long base=bo[c];float value=offset[c];
-      for(int j=0;j<3;j++){
-        float q=points[3*i+j]-center[j];int whole=int(floorf(q));float fraction=q-float(whole);
-        base+=static_cast<long long>(integer[3*c+j])*whole;
-        value=__fmaf_rn(residual[3*c+j],float(whole),value);
-        value=__fmaf_rn(float(integer[3*c+j])+residual[3*c+j],fraction,value);}
-      out0[3*i+c]=base < -2147483647LL ? -2147483647 : (base > 2147483647LL ? 2147483647 : int(base));
-      out1[3*i+c]=value;}''',
+    return ctx.call('mattes_local_mapping',load_kernel(__package__,'mattes_local_mapping.cuh'),
       {'points':points,'integer':ctx.upload(integer,dtype=np.int32),'bo':ctx.upload(integer_offset,dtype=np.int32),
        'residual':ctx.upload(linear-integer),'offset':ctx.upload(offset-integer_offset),'center':ctx.upload(center)},
       [points.shape,points.shape],points.shape[0],[np.int32,np.float32])
@@ -145,46 +130,21 @@ def local_mapping(ctx,points,linear,offset,center):
 
 def sample(ctx,data,points,nearest=False):
     bases,offsets=points;nz,ny,nx=data.shape;count=bases.shape[0]
-    return ctx.call('mattes_local_sample','''int3 n=make_int3(meta[0],meta[1],meta[2]);
-      int3 b=make_int3(bases[3*i],bases[3*i+1],bases[3*i+2]);
-      float3 p=make_float3(offsets[3*i],offsets[3*i+1],offsets[3*i+2]);
-      bool valid=local_inside(b,p,n);float value=0;
-      if(valid){
-        if(meta[3]){
-          int x=min(max(b.x+int(floorf(p.x+0.5f)),0),n.x-1);
-          int y=min(max(b.y+int(floorf(p.y+0.5f)),0),n.y-1);
-          int z=min(max(b.z+int(floorf(p.z+0.5f)),0),n.z-1);
-          value=data[idx(x,y,z,n)];
-        }else value=local_at(data,b,p,n);}
-      out0[i]=value;out1[i]=valid;''',
+    return ctx.call('mattes_local_sample',load_kernel(__package__,'mattes_local_sample.cuh'),
       {'data':data,'bases':bases,'offsets':offsets,'meta':ctx.meta(nx,ny,nz,int(nearest))},
       [(count,),(count,)],count,[np.float32,np.bool_])
 
 
 def gradient(ctx,data,points,shift,spacing):
     bases,offsets=points;nz,ny,nx=data.shape
-    return ctx.call('mattes_local_gradient','''int3 n=make_int3(meta[0],meta[1],meta[2]);
-      int3 b=make_int3(bases[3*i],bases[3*i+1],bases[3*i+2]);
-      float3 p=make_float3(offsets[3*i],offsets[3*i+1],offsets[3*i+2]);
-      float anchor=local_at(data,b,p,n);
-      for(int c=0;c<3;c++){
-        float3 a=make_float3(p.x+shift[c],p.y+shift[3+c],p.z+shift[6+c]);
-        float3 m=make_float3(p.x-shift[c],p.y-shift[3+c],p.z-shift[6+c]);
-        out0[3*i+c]=(local_inside(b,a,n)&&local_inside(b,m,n))?
-          (local_at(data,b,a,n,anchor)-local_at(data,b,m,n,anchor))/spacing[c]:0.0f;}''',
+    return ctx.call('mattes_local_gradient',load_kernel(__package__,'mattes_local_gradient.cuh'),
       {'data':data,'bases':bases,'offsets':offsets,'shift':ctx.upload(shift),
        'spacing':ctx.upload(spacing),'meta':ctx.meta(nx,ny,nz)},[offsets.shape],bases.shape[0])
 
 
 def derivatives(ctx,points,gradients,linear,translation):
     parameters=linear.shape[0];count=points.shape[0]
-    return ctx.call('mattes_intensity_derivatives','''unsigned int P=meta[0];
-      for(unsigned int p=0;p<P;p++){
-        float total=0;for(int c=0;c<3;c++){
-          float spatial=translation[p*3+c];
-          for(int j=0;j<3;j++)spatial=__fmaf_rn(linear[p*9+c*3+j],points[3*i+j],spatial);
-          total=__fmaf_rn(gradients[3*i+c],spatial,total);}
-        out0[i*P+p]=total;}''',
+    return ctx.call('mattes_intensity_derivatives',load_kernel(__package__,'mattes_intensity_derivatives.cuh'),
       {'points':points,'gradients':gradients,'linear':ctx.upload(linear),
        'translation':ctx.upload(translation),'meta':ctx.meta(parameters)},[(count,parameters)],count)
 
@@ -197,8 +157,7 @@ def compact(ctx,valid,*arrays):
     output=[]
     for data in arrays:
         width=int(np.prod(data.shape[1:]))
-        output.append(ctx.call('mattes_compact_scatter','''
-          if(valid[i])for(unsigned int c=0;c<meta[0];c++)out0[(positions[i]-1)*meta[0]+c]=data[i*meta[0]+c];''',
+        output.append(ctx.call('mattes_compact_scatter',load_kernel(__package__,'mattes_compact_scatter.cuh'),
           {'data':data,'valid':valid,'positions':positions,'meta':ctx.meta(width)},
           [(count,*data.shape[1:])],valid.size,[data.dtype]))
     return output
@@ -213,17 +172,14 @@ def float1_bin_parameters(value_range,bins):
 
 
 def float1_bin_fractions(ctx,values,bins,parameters):
-    return ctx.call('mattes_float1_bin_fractions','''
-      float term=values[i]/params[0]-params[1];int index=min(max(int(term),2),int(meta[0])-3);
-      out0[i]=index;out1[i]=term-float(index);''',
+    return ctx.call('mattes_float1_bin_fractions',load_kernel(__package__,'mattes_float1_bin_fractions.cuh'),
       {'values':values,'params':parameters,'meta':ctx.meta(bins)},
       [values.shape,values.shape],values.size,[np.int32,np.float32])
 
 
 def fixed_bins(ctx,values,bins,value_range,*,parameters=None):
     if parameters is None:parameters=ctx.upload(float1_bin_parameters(value_range,bins))
-    return ctx.call('mattes_fixed_bins','''
-      out0[i]=min(max(int(values[i]/params[0]-params[1]),2),int(meta[0])-3);''',
+    return ctx.call('mattes_fixed_bins',load_kernel(__package__,'mattes_fixed_bins.cuh'),
       {'values':values,'params':parameters,'meta':ctx.meta(bins)},[values.shape],values.size,[np.int32])
 
 
@@ -323,7 +279,7 @@ class CUDAMattesMetric:
 
     def mask_and(self,valid,mask,transform):
         values,inside,_=self.sample(mask,transform,nearest=True)
-        return self.ctx.call('mattes_mask_and','out0[i]=valid[i]&&inside[i]&&values[i]!=0;',
+        return self.ctx.call('mattes_mask_and',load_kernel(__package__,'mattes_mask_and.cuh'),
             {'valid':valid,'inside':inside,'values':values},[valid.shape],valid.size,[np.bool_])
 
     def range(self,data):
@@ -338,7 +294,7 @@ class CUDAMattesMetric:
         try:
             self.grid=image.grid;self.indices=index_points(self.ctx,image.grid.shape_zyx)
             values,valid,_=self.sample(mask,AffineTransform.identity(),nearest=True)
-            valid=self.ctx.call('mattes_range_mask','out0[i]=valid[i]&&values[i]!=0;',
+            valid=self.ctx.call('mattes_range_mask',load_kernel(__package__,'mattes_range_mask.cuh'),
                 {'valid':valid,'values':values},[valid.shape],valid.size,[np.bool_])
             selected,=compact(self.ctx,valid,image.data.reshape(-1))
             return self.range(selected)

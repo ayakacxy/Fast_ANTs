@@ -9,6 +9,7 @@ No subsequent inverse iteration is evaluated before its side's stop decision.
 
 import numpy as np
 
+from fast_ants._kernels import load_kernel
 from fast_ants.backends.metal import dense
 from fast_ants.backends.metal.runtime import mx
 from fast_ants.backends.metal.fields.inverse import TILE
@@ -21,32 +22,14 @@ def _enqueue_controls(ctx, pending):
     """Same compensated tile merge as paired_inverse32, without a host read."""
     if not 1<=len(pending)<=2:
         raise ValueError('Paired inverse controls need one or two active sides')
-    inputs={};metadata=[];branches=[]
+    inputs={};metadata=[]
     for index,(_,residual,norms,partial) in enumerate(pending):
         inputs['partial'+str(index)]=partial
         count=residual.size//3 if norms is None else norms.size
         metadata.extend((count,partial.shape[0]))
-        branches.append(('if' if index==0 else 'else if')+'(side=='+str(index)+'''u){
-          count=meta['''+str(2*index)+'''];
-          for(uint b=t;b<meta['''+str(2*index+1)+'''];b+=256u){
-            total=compensated(total,partial'''+str(index)+'''[2u*b]);
-            maximum=metal::max(maximum,partial'''+str(index)+'''[2u*b+1u]);
-          }
-        }''')
     inputs['meta']=ctx.meta(*metadata)
-    source='''
-      uint t=thread_index_in_threadgroup,side=thread_position_in_grid.x/256u,count=0u;
-      float2 total=float2(0);float maximum=0.0f;
-      threadgroup float sums[256],maxima[256];
-      '''+'\n'.join(branches)+'''
-      sums[t]=total.x;maxima[t]=maximum;
-      threadgroup_barrier(mem_flags::mem_threadgroup);
-      for(uint stride=128u;stride>0u;stride/=2u){
-        if(t<stride){sums[t]+=sums[t+stride];maxima[t]=metal::max(maxima[t],maxima[t+stride]);}
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-      }
-      if(t==0u){out0[2u*side]=sums[0]/float(count);out0[2u*side+1u]=maxima[0];}
-    '''
+    source=(f'#define NUM_SIDES {len(pending)}\n'
+            + load_kernel(__package__, 'inverse_pair_controls32.metal'))
     return ctx.call('inverse_overlap_controls32_'+str(len(pending)),source,inputs,
                     [(len(pending),2)],len(pending)*TILE)
 
@@ -56,31 +39,14 @@ def _device_inverse_step(ctx,current,residual,norms,controls,index,epsilon,enfor
     _,nz,ny,nx=current.shape
     tg3d=(min(nx,16),min(ny,4),min(nz,4))
     if norms is None:
-        return ctx.call('inverse_step_device_max32_nonorm','''
-          uint3 p3=thread_position_in_grid;
-          int3 n=int3(meta[0],meta[1],meta[2]);
-          if(int(p3.x)>=n.x||int(p3.y)>=n.y||int(p3.z)>=n.z)return;
-          int3 p=int3(p3);uint N=meta[0]*meta[1]*meta[2],i=idx(p.x,p.y,p.z,n);
-          float r0=residual[i],r1=residual[N+i],r2=residual[2u*N+i];
-          float s0=r0/spacing[0],s1=r1/spacing[1],s2=r2/spacing[2];
-          float norm=metal::sqrt(s0*s0+s1*s1+s2*s2);
-          float maximum=controls[2u*meta[4]+1u],eps=params[0];
-          float factor=norm>eps*maximum?eps*maximum/norm:1.0f;
-          bool is_edge=meta[3]&&edge(p,n);
-          out0[i]=is_edge?0.0f:(current[i]-r0*factor*eps);
-          out0[N+i]=is_edge?0.0f:(current[N+i]-r1*factor*eps);
-          out0[2u*N+i]=is_edge?0.0f:(current[2u*N+i]-r2*factor*eps);''',
+        return ctx.call('inverse_step_device_max32_nonorm',
+          load_kernel(__package__, 'inverse_step_device_max32_nonorm.metal'),
           {'current':current,'residual':residual,'controls':controls,
            'spacing':ctx.upload(spacing),'params':ctx.upload([epsilon]),
            'meta':ctx.meta(nx,ny,nz,int(enforce_boundary),index)},
           [current.shape],nx*ny*nz,grid=(nx,ny,nz),threadgroup=tg3d)
-    return ctx.call('inverse_step_device_max32','''
-      uint i=thread_position_in_grid.x,N=meta[0]*meta[1]*meta[2];
-      int3 n=int3(meta[0],meta[1],meta[2]),p=xyz(i,n);
-      float maximum=controls[2u*meta[4]+1u],eps=params[0];
-      float factor=norms[i]>eps*maximum?eps*maximum/norms[i]:1.0f;
-      for(int c=0;c<3;c++){float v=current[c*N+i]-residual[c*N+i]*factor*eps;
-       out0[c*N+i]=meta[3]&&edge(p,n)?0.0f:v;}''',
+    return ctx.call('inverse_step_device_max32',
+      load_kernel(__package__, 'inverse_step_device_max32.metal'),
       {'current':current,'residual':residual,'norms':norms,'controls':controls,
        'params':ctx.upload([epsilon]),'meta':ctx.meta(nx,ny,nz,int(enforce_boundary),index)},
       [current.shape],nx*ny*nz)
@@ -154,8 +120,7 @@ def invert_pair(ops, fields, initials=(None,None), *, max_iterations=20,
             scale=max(mean,mean_limit,tiny)
             if abs(mean-mean_limit)<=32*eps*scale:
                 if norms is None:
-                    norms=ctx.call('norms','''uint i=thread_position_in_grid.x,N=meta[0];float sum=0;
-                      for(int c=0;c<3;c++){float v=field[c*N+i]/spacing[c];sum+=v*v;}out0[i]=metal::sqrt(sum);''',
+                    norms=ctx.call('norms',load_kernel(__package__, 'norms.metal'),
                       {'field':residual,'spacing':ctx.upload(fields[side].grid.spacing_xyz),'meta':ctx.meta(residual.size//3)},
                       [residual.shape[1:]],residual.size//3)
                 guarded=ctx.control(dense._serial_norms(ctx,norms,'norm_reduce_serial_guard'),
@@ -173,8 +138,7 @@ def invert_pair(ops, fields, initials=(None,None), *, max_iterations=20,
                 # Keep the original guarded update maximum if the mean guard
                 # changes it. A prequeued array has no in-place side effects.
                 if norms is None:
-                    norms=ctx.call('norms','''uint i=thread_position_in_grid.x,N=meta[0];float sum=0;
-                      for(int c=0;c<3;c++){float v=field[c*N+i]/spacing[c];sum+=v*v;}out0[i]=metal::sqrt(sum);''',
+                    norms=ctx.call('norms',load_kernel(__package__, 'norms.metal'),
                       {'field':residual,'spacing':ctx.upload(fields[side].grid.spacing_xyz),'meta':ctx.meta(residual.size//3)},
                       [residual.shape[1:]],residual.size//3)
                 data=dense.inverse_step(ctx,current[side].data,residual,norms,

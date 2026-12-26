@@ -4,7 +4,7 @@
 
 **An accelerated Python implementation of ANTs registration algorithms.**
 
-[![Version: 0.4.0](https://img.shields.io/badge/Version-0.4.0-5D5FEF)](docs/en/changelog.md)
+[![Version: 0.5.0](https://img.shields.io/badge/Version-0.5.0-5D5FEF)](docs/en/changelog.md)
 [![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-blue)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![CPU: Numba](https://img.shields.io/badge/CPU-Numba-00A3E0)](docs/en/optimizations.md)
@@ -87,20 +87,20 @@ The Python package, import module, and CLI command are all named `fast_ants` (re
 
 ```bash
 python -m pip wheel . --no-deps -w dist
-python -m pip install ./dist/fast_ants-0.4.0-py3-none-any.whl
+python -m pip install ./dist/fast_ants-0.5.0-py3-none-any.whl
 ```
 
 Install an optional extra to enable GPU acceleration:
 
 ```bash
 # Apple Silicon macOS (Metal via MLX)
-python -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl[metal]'
+python -m pip install './dist/fast_ants-0.5.0-py3-none-any.whl[metal]'
 
 # NVIDIA GPU with CUDA 12.x (CuPy)
-python -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl[cuda]'
+python -m pip install './dist/fast_ants-0.5.0-py3-none-any.whl[cuda]'
 
 # NVIDIA GPU with CUDA 13.x (CuPy)
-python -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl[cuda13]'
+python -m pip install './dist/fast_ants-0.5.0-py3-none-any.whl[cuda13]'
 ```
 
 Install the single CuPy variant matching your CUDA runtime. CPU execution requires only NumPy, NiBabel, and Numba, without any GPU libraries. See [Installation](docs/en/installation.md) for Windows PowerShell commands, editable source installs, and conda environments.

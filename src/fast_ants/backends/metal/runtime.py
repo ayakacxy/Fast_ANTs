@@ -2,12 +2,13 @@
 
 from collections import Counter
 from functools import lru_cache
-from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
 
-HEADER = Path(__file__).with_name('common.metal').read_text()
+from fast_ants._kernels import load_kernel
+
+HEADER = load_kernel(__package__, 'common.metal', subdir='')
 DEFAULT_OPTIMIZATIONS=('parallel_prefix','parallel_max','parallel_range','parallel_norms','histogram_rows',
                        'indexed_mi','parallel_cc','cached_fixed_bins','cached_cubic','histogram_channels','gaussian_sections','paired_cc','fused_value_sampling',
                        'direct_field_convolution','direct_mi_validity','simd_mi_histograms',

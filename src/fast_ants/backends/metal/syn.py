@@ -1,5 +1,6 @@
 """Symmetric device updates and level convergence orchestration."""
 import numpy as np
+from fast_ants._kernels import load_kernel
 from fast_ants.pipeline.convergence import WindowConvergence
 from fast_ants.backends.metal.runtime import mx
 from fast_ants.core.state import SyNState
@@ -68,10 +69,10 @@ class MetalSyNOps:
             if mask is not None:
                 sampled=self.pull(mask,state.grid,field,linear,nearest=True).data
                 if valid is None:
-                    valid=self.context.call('mask_valid','uint i=thread_position_in_grid.x;out0[i]=data[i]!=0;',
+                    valid=self.context.call('mask_valid',load_kernel(__package__,'mask_valid.metal'),
                         {'data':sampled},[sampled.shape],sampled.size,[mx.bool_])
                 else:
-                    valid=self.context.call('mask_and','uint i=thread_position_in_grid.x;out0[i]=valid[i]&&data[i]!=0;',
+                    valid=self.context.call('mask_and',load_kernel(__package__,'mask_and.metal'),
                         {'data':sampled,'valid':valid},[sampled.shape],sampled.size,[mx.bool_])
         if 'paired_cc' in self.context.optimizations:
             deferred=('deferred_syn_controls' in self.context.optimizations and not capture

@@ -3,6 +3,7 @@
 import math
 import numpy as np
 
+from fast_ants._kernels import load_kernel
 from fast_ants.backends.metal.runtime import mx
 from fast_ants.backends.metal import dense
 from fast_ants.backends.metal import serial
@@ -13,19 +14,13 @@ from fast_ants.core.transforms import AffineTransform
 
 
 def affine(ctx,points,linear,offset,center):
-    return ctx.call('point_affine','''uint i=thread_position_in_grid.x;
-      for(int c=0;c<3;c++){float v=offset[c];for(int j=0;j<3;j++)v+=linear[c*3+j]*(points[3*i+j]-center[j]);out0[3*i+c]=v;}''',
+    return ctx.call('point_affine',load_kernel(__package__,'point_affine.metal'),
       {'points':points,'linear':ctx.upload(linear),'offset':ctx.upload(offset),'center':ctx.upload(center)},[points.shape],points.shape[0])
 
 
 def local_mapping(ctx,points,linear,offset,center):
     integer=np.rint(linear).astype(np.int32);integer_offset=np.rint(offset).astype(np.int32)
-    source="""uint i=thread_position_in_grid.x;
-      for(int c=0;c<3;c++){int base=bo[c];float v=offset[c];
-       for(int j=0;j<3;j++){float q=points[3*i+j]-center[j];int whole=int(metal::floor(q));float fraction=q-float(whole);
-        base+=integer[3*c+j]*whole;v=metal::fma(residual[3*c+j],float(whole),v);
-        v=metal::fma(float(integer[3*c+j])+residual[3*c+j],fraction,v);}
-       out0[3*i+c]=base;out1[3*i+c]=v;}"""
+    source=load_kernel(__package__,'local_point_mapping.metal')
     return ctx.call('local_point_mapping',source,{'points':points,'integer':ctx.upload(integer,dtype=np.int32),
         'bo':ctx.upload(integer_offset,dtype=np.int32),'residual':ctx.upload(linear-integer),
         'offset':ctx.upload(offset-integer_offset),'center':ctx.upload(center)},[points.shape]*2,points.shape[0],[mx.int32,mx.float32])
@@ -33,22 +28,14 @@ def local_mapping(ctx,points,linear,offset,center):
 
 def sample(ctx,data,points,nearest=False):
     bases,offsets=points;nz,ny,nx=data.shape;N=bases.shape[0]
-    source="""uint i=thread_position_in_grid.x;int3 n=int3(meta[0],meta[1],meta[2]);
-      int3 b=int3(bases[3*i],bases[3*i+1],bases[3*i+2]);float3 p=float3(offsets[3*i],offsets[3*i+1],offsets[3*i+2]);
-      bool valid=local_inside(b,p,n);float v=0;
-      if(valid){if(meta[3]){int3 q=b+int3(metal::floor(p+0.5f));v=data[idx(q.x,q.y,q.z,n)];}else v=local_at(data,b,p,n);}
-      out0[i]=v;out1[i]=valid;"""
+    source=load_kernel(__package__,'local_point_sample.metal')
     return ctx.call('local_point_sample',source,{'data':data,'bases':bases,'offsets':offsets,'meta':ctx.meta(nx,ny,nz,int(nearest))},
       [(N,),(N,)],N,[mx.float32,mx.bool_])
 
 
 def gradient(ctx,data,points,shift,spacing):
     bases,offsets=points;nz,ny,nx=data.shape
-    source="""uint i=thread_position_in_grid.x;int3 n=int3(meta[0],meta[1],meta[2]);
-      int3 b=int3(bases[3*i],bases[3*i+1],bases[3*i+2]);float3 p=float3(offsets[3*i],offsets[3*i+1],offsets[3*i+2]);
-      float anchor=local_at(data,b,p,n);
-      for(int c=0;c<3;c++){float3 d=float3(shift[c],shift[3+c],shift[6+c]);float3 a=p+d,m=p-d;
-       out0[3*i+c]=local_inside(b,a,n)&&local_inside(b,m,n)?(local_at(data,b,a,n,anchor)-local_at(data,b,m,n,anchor))/spacing[c]:0.0f;}"""
+    source=load_kernel(__package__,'local_point_gradient.metal')
     return ctx.call('local_point_gradient',source,{'data':data,'bases':bases,'offsets':offsets,
       'shift':ctx.upload(shift),'spacing':ctx.upload(spacing),'meta':ctx.meta(nx,ny,nz)},[offsets.shape],bases.shape[0])
 
@@ -56,13 +43,7 @@ def gradient(ctx,data,points,shift,spacing):
 def bin_fractions(ctx,data,points,values,minimum,inverse_width,anchors,biases,bins):
     """Historical residual-sampling diagnostic; not the float-1 MI policy."""
     bases,offsets=points;nz,ny,nx=data.shape;N=values.size
-    source="""uint i=thread_position_in_grid.x;int3 n=int3(meta[0],meta[1],meta[2]);
-      int3 b=int3(bases[3*i],bases[3*i+1],bases[3*i+2]);float3 p=float3(offsets[3*i],offsets[3*i+1],offsets[3*i+2]);
-      int k=metal::clamp(int((values[i]-params[0])*params[1]),0,int(meta[3])-5);float fraction=0;
-      for(int attempt=0;attempt<3;attempt++){
-       fraction=(local_at(data,b,p,n,anchors[k])-biases[k])*params[1];
-       if(fraction<0&&k>0){k--;continue;}if(fraction>=1&&k<int(meta[3])-5){k++;continue;}break;}
-      out0[i]=k+2;out1[i]=fraction;"""
+    source=load_kernel(__package__,'local_bin_fractions.metal')
     return ctx.call('local_bin_fractions',source,{'data':data,'bases':bases,'offsets':offsets,'values':values,
         'params':ctx.upload([minimum,inverse_width]),'anchors':ctx.upload(anchors),'biases':ctx.upload(biases),
         'meta':ctx.meta(nx,ny,nz,bins)},[(N,)]*2,N,[mx.int32,mx.float32])
@@ -88,47 +69,30 @@ def float1_bin_fractions(ctx,values,bins,parameters):
     deliberately uses the stored sample, without reinterpolating a residual
     around a binary intensity anchor.
     """
-    return ctx.call('float1_bin_fractions','''uint i=thread_position_in_grid.x;
-      float term=values[i]/params[0]-params[1];
-      int index=metal::clamp(int(term),2,int(meta[0])-3);
-      out0[i]=index;out1[i]=term-float(index);''',
+    return ctx.call('float1_bin_fractions',load_kernel(__package__,'float1_bin_fractions.metal'),
       {'values':values,'params':parameters,'meta':ctx.meta(bins)},
       [values.shape,values.shape],values.size,[mx.int32,mx.float32])
 
 
 def derivatives(ctx,points,gradients,linear,translation):
     P=linear.shape[0];N=points.shape[0]
-    return ctx.call('point_derivatives','''uint i=thread_position_in_grid.x,P=meta[0];
-      for(uint p=0;p<P;p++){float total=0;
-       for(int c=0;c<3;c++){float spatial=translation[p*3+c];
-        for(int j=0;j<3;j++)spatial=metal::fma(linear[p*9+c*3+j],points[i*3+j],spatial);total=metal::fma(gradients[3*i+c],spatial,total);}
-       out0[i*P+p]=total;}''',{'points':points,'gradients':gradients,'linear':ctx.upload(linear),
-         'translation':ctx.upload(translation),'meta':ctx.meta(P)},[(N,P)],N)
+    return ctx.call('point_derivatives',load_kernel(__package__,'point_derivatives.metal'),
+      {'points':points,'gradients':gradients,'linear':ctx.upload(linear),
+       'translation':ctx.upload(translation),'meta':ctx.meta(P)},[(N,P)],N)
 
 
 def prefix_plan(ctx,valid):
     if 'parallel_prefix' in ctx.optimizations:
         tile=256;blocks=(valid.size+tile-1)//tile
-        positions,block_counts=ctx.call('compact_prefix_tiles','''
-          uint i=thread_position_in_grid.x,t=thread_index_in_threadgroup;
-          threadgroup uint scratch[256];uint v=i<meta[0]?uint(valid[i]):0;
-          scratch[t]=v;threadgroup_barrier(mem_flags::mem_threadgroup);
-          for(uint offset=1;offset<256;offset*=2){
-            uint previous=t>=offset?scratch[t-offset]:0;
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            scratch[t]+=previous;
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-          }
-          if(i<meta[0])out0[i]=scratch[t]-v;
-          if(t==255)out1[i/256]=scratch[t];''',
+        positions,block_counts=ctx.call('compact_prefix_tiles',
+          load_kernel(__package__,'compact_prefix_tiles.metal'),
           {'valid':valid,'meta':ctx.meta(valid.size)},[valid.shape,(blocks,)],blocks*tile,[mx.uint32,mx.uint32])
-        block_offsets,count=ctx.call('compact_prefix_block_offsets','''uint total=0;
-          for(uint b=0;b<meta[0];b++){out0[b]=total;total+=counts[b];}out1[0]=total;''',
+        block_offsets,count=ctx.call('compact_prefix_block_offsets',
+          load_kernel(__package__,'compact_prefix_block_offsets.metal'),
           {'counts':block_counts,'meta':ctx.meta(blocks)},[(blocks,),(1,)],1,[mx.uint32,mx.uint32])
     else:
         block_offsets=None
-        positions,count=ctx.call('compact_prefix','''uint count=0;
-          for(uint i=0;i<meta[0];i++){out0[i]=count;if(valid[i])count++;}out1[0]=count;''',
+        positions,count=ctx.call('compact_prefix',load_kernel(__package__,'compact_prefix.metal'),
           {'valid':valid,'meta':ctx.meta(valid.size)},[valid.shape,(1,)],1,[mx.uint32,mx.uint32])
     return positions,block_offsets,count
 
@@ -136,10 +100,10 @@ def prefix_plan(ctx,valid):
 def ordered_selection(ctx,valid):
     positions,blocks,count=prefix_plan(ctx,valid)
     inputs={'valid':valid,'positions':positions}
-    offset='positions[i]'
-    if blocks is not None:inputs['blocks']=blocks;offset+=' + blocks[i/256]'
-    selected=ctx.call('mi_selection_scatter','uint i=thread_position_in_grid.x;if(valid[i])out0['+offset+']=i;',
-                      inputs,[valid.shape],valid.size,[mx.uint32])
+    if blocks is not None:inputs['blocks']=blocks
+    source=(f'#define HAS_BLOCKS {1 if blocks is not None else 0}\n'
+            + load_kernel(__package__,'mi_selection_scatter.metal'))
+    selected=ctx.call('mi_selection_scatter',source,inputs,[valid.shape],valid.size,[mx.uint32])
     return selected,count
 
 
@@ -152,15 +116,12 @@ def compact(ctx,valid,*arrays):
         width=int(np.prod(data.shape[1:]))
         inputs={'data':data,'valid':valid,'positions':positions,'meta':ctx.meta(width)}
         if block_offsets is None:
-            source='''uint i=thread_position_in_grid.x,C=meta[0];
-              if(valid[i])for(uint c=0;c<C;c++)out0[positions[i]*C+c]=data[i*C+c];'''
             name='compact_scatter'
         else:
             inputs['block_offsets']=block_offsets
-            source='''uint i=thread_position_in_grid.x,C=meta[0];
-              if(valid[i]){uint position=positions[i]+block_offsets[i/256];
-               for(uint c=0;c<C;c++)out0[position*C+c]=data[i*C+c];}'''
             name='compact_scatter_tiles'
+        source=(f'#define HAS_BLOCKS {1 if block_offsets is not None else 0}\n'
+                + load_kernel(__package__,'compact_scatter.metal'))
         outputs.append(ctx.call(name,source,inputs,[(N,*data.shape[1:])],valid.size,[data.dtype]))
     return outputs
 
@@ -171,27 +132,21 @@ def moments(ctx,data):
         return ctx.control(parallel_moments(ctx,data),'moments',4)
     if data.size>serial.SLICE:return ctx.control(serial.moments(ctx,data),'moments',4)
     nz,ny,nx=data.shape
-    value=ctx.call('moments','''float2 sums[4];for(int c=0;c<4;c++)sums[c]=float2(0);
-      int3 n=int3(meta[0],meta[1],meta[2]);uint N=meta[0]*meta[1]*meta[2];
-      for(uint i=0;i<N;i++){int3 p=xyz(i,n);float v=data[i];sums[0]=compensated(sums[0],v);
-       for(int c=0;c<3;c++)sums[c+1]=compensated(sums[c+1],v*(float(p[c])-float(n[c]-1)*0.5f));}
-      for(int c=0;c<4;c++)out0[c]=sums[c].x;''',
+    value=ctx.call('moments',load_kernel(__package__,'moments.metal'),
       {'data':data,'meta':ctx.meta(nx,ny,nz)},[(4,)],1)
     return ctx.control(value,'moments',4)
 
 
 def fixed_bins(ctx,values,bins,value_range,*,parameters=None):
     if parameters is None:parameters=ctx.upload(float1_bin_parameters(value_range,bins))
-    return ctx.call('fixed_bin_indices','''uint i=thread_position_in_grid.x;
-      out0[i]=metal::clamp(int(values[i]/params[0]-params[1]),2,int(meta[0])-3);''',
+    return ctx.call('fixed_bin_indices',load_kernel(__package__,'fixed_bin_indices.metal'),
       {'values':values,'params':parameters,'meta':ctx.meta(bins)},[values.shape],values.size,[mx.int32])
 
 
 def cubic_tables(ctx,fractions,derivative):
     width=8 if derivative else 4
-    return ctx.call('cubic_tables_derivative' if derivative else 'cubic_tables', '''uint i=thread_position_in_grid.x;
-      for(int k=0;k<4;k++){float argument=float(k-1)-fractions[i];out0[i*meta[0]+k]=cubic(argument);
-        if(meta[0]==8)out0[i*8+k+4]=cubic_derivative(argument);}''',
+    return ctx.call('cubic_tables_derivative' if derivative else 'cubic_tables',
+      load_kernel(__package__,'cubic_tables.metal'),
       {'fractions':fractions,'meta':ctx.meta(width)},[(fractions.size,width)],fractions.size)
 
 
@@ -215,87 +170,20 @@ def histograms(ctx,fixed,moving,intensity,bins,fixed_range,moving_range,bin_indi
         # 256 threads (or a smaller whole multiple of 32 here), so one task
         # always occupies a complete SIMD group, including the final group.
         name='histogram_private_simd32_b'+str(bins);work=chunks*bins*K*32
-        source='constexpr uint NB='+str(bins)+''';
-          uint gid=thread_position_in_grid.x,lane=gid%32u,task=gid/32u;
-          uint B=meta[1],P=meta[2],K=P+1,channel=task%K,row=(task/K)%B,chunk=task/(B*K);
-          uint N=meta[0],block=meta[3],S=B*B*K,base=chunk*S,cb=chunk*(B+1);
-          float2 accum[NB];
-          for(uint j=0;j<NB;j++)accum[j]=float2(0);
-          uint row_count=0,total_count=0;
-          for(uint n=chunk*block+lane;n<metal::min(N,(chunk+1)*block);n+=32u){
-            if(moving[n]<ranges[2]||moving[n]>ranges[3])continue;
-            int fi=metal::clamp(int(fixed[n]/fixed_params[0]-fixed_params[1]),2,int(B)-3);
-            if(channel==0)total_count++;if(uint(fi)!=row)continue;if(channel==0)row_count++;
-            int mi=bin_indices[n];
-            for(int j=mi-1;j<mi+3;j++){
-              float argument=float(j-mi)-bin_fractions[n];
-              uint parameter=channel>0?channel-1:0;
-              float value=channel==0?cubic(argument):intensity[n*P+parameter]*cubic_derivative(argument);
-              accum[j]=compensated(accum[j],value);
-            }
-          }
-          // Every lane participates, including lanes with no valid samples.
-          // Per-lane compensated sums are combined with the SIMD reduction;
-          // this changes grouping, not the per-sample PDF/derivative formula.
-          for(uint j=0;j<NB;j++){
-            float total=metal::simd_sum(accum[j].x);
-            if(lane==0){uint q=base+(row*B+j)*K+channel;out0[q]=total;out1[q]=0.0f;}
-          }
-          uint selected=metal::simd_sum(row_count),all_selected=metal::simd_sum(total_count);
-          if(lane==0&&channel==0){out2[cb+row]=selected;if(row==0)out2[cb+B]=all_selected;}'''
+        source=(f'constexpr uint NB={bins};\n'
+                + load_kernel(__package__,'histogram_private_simd32.metal'))
         if P==0:
             source=source.replace('float value=channel==0?cubic(argument):intensity[n*P+parameter]*cubic_derivative(argument);',
                                   'float value=cubic(argument);')
     elif 'histogram_channels' in ctx.optimizations and P>0:
         name='histogram_private_channels';work=chunks*bins*K
-        source='''uint task=thread_position_in_grid.x,B=meta[1],P=meta[2],K=P+1,channel=task%K,row=(task/K)%B,chunk=task/(B*K);
-          uint N=meta[0],block=meta[3],S=B*B*K,base=chunk*S,cb=chunk*(B+1);
-          for(uint j=0;j<B;j++){out0[base+(row*B+j)*K+channel]=0;out1[base+(row*B+j)*K+channel]=0;}
-          uint row_count=0,total_count=0;
-          for(uint n=chunk*block;n<metal::min(N,(chunk+1)*block);n++){
-            if(moving[n]<ranges[2]||moving[n]>ranges[3])continue;
-            int fi=metal::clamp(int(fixed[n]/fixed_params[0]-fixed_params[1]),2,int(B)-3);
-            if(channel==0)total_count++;if(uint(fi)!=row)continue;if(channel==0)row_count++;
-            int mi=bin_indices[n];
-            for(int j=mi-1;j<mi+3;j++){float argument=float(j-mi)-bin_fractions[n];uint q=base+(fi*B+j)*K+channel;
-              uint parameter=channel>0?channel-1:0;
-              float value=channel==0?cubic(argument):intensity[n*P+parameter]*cubic_derivative(argument);
-              float2 total=compensated(float2(out0[q],out1[q]),value);out0[q]=total.x;out1[q]=total.y;}
-          }
-          if(channel==0){out2[cb+row]=row_count;if(row==0)out2[cb+B]=total_count;}'''
+        source=load_kernel(__package__,'histogram_private_channels.metal')
     elif 'histogram_rows' in ctx.optimizations:
         name='histogram_private_rows';work=chunks*bins
-        source='''uint task=thread_position_in_grid.x,B=meta[1],row=task%B,chunk=task/B;
-          uint N=meta[0],P=meta[2],K=P+1,block=meta[3],S=B*B*K,base=chunk*S,cb=chunk*(B+1);
-          for(uint i=0;i<B*K;i++){out0[base+row*B*K+i]=0;out1[base+row*B*K+i]=0;}
-          uint row_count=0,total_count=0;
-          for(uint n=chunk*block;n<metal::min(N,(chunk+1)*block);n++){
-            if(moving[n]<ranges[2]||moving[n]>ranges[3])continue;
-            int fi=metal::clamp(int(fixed[n]/fixed_params[0]-fixed_params[1]),2,int(B)-3);
-            total_count++;if(uint(fi)!=row)continue;row_count++;
-            int mi=bin_indices[n];
-            for(int j=mi-1;j<mi+3;j++){float argument=float(j-mi)-bin_fractions[n];uint q=base+(fi*B+j)*K;
-              float2 v=compensated(float2(out0[q],out1[q]),cubic(argument));out0[q]=v.x;out1[q]=v.y;
-              float weight=cubic_derivative(argument);
-              for(uint p=0;p<P;p++){uint k=q+1+p;v=compensated(float2(out0[k],out1[k]),intensity[n*P+p]*weight);out0[k]=v.x;out1[k]=v.y;}}
-          }
-          out2[cb+row]=row_count;if(row==0)out2[cb+B]=total_count;'''
+        source=load_kernel(__package__,'histogram_private_rows.metal')
     else:
         name='histogram_private';work=chunks
-        source='''uint chunk=thread_position_in_grid.x;
-      uint N=meta[0],B=meta[1],P=meta[2],K=P+1,block=meta[3],S=B*B*K,base=chunk*S,cb=chunk*(B+1);
-      for(uint i=0;i<S;i++){out0[base+i]=0;out1[base+i]=0;}
-      for(uint i=0;i<=B;i++)out2[cb+i]=0;
-      for(uint n=chunk*block;n<metal::min(N,(chunk+1)*block);n++){
-       if(moving[n]<ranges[2]||moving[n]>ranges[3])continue;
-       int fi=metal::clamp(int(fixed[n]/fixed_params[0]-fixed_params[1]),2,int(B)-3);
-       int mi=bin_indices[n];
-       out2[cb+fi]++;out2[cb+B]++;
-       for(int j=mi-1;j<mi+3;j++){float argument=float(j-mi)-bin_fractions[n];uint q=base+(fi*B+j)*K;
-        float2 v=compensated(float2(out0[q],out1[q]),cubic(argument));out0[q]=v.x;out1[q]=v.y;
-        float weight=cubic_derivative(argument);
-        for(uint p=0;p<P;p++){uint k=q+1+p;v=compensated(float2(out0[k],out1[k]),intensity[n*P+p]*weight);out0[k]=v.x;out1[k]=v.y;}}
-      }'''
+        source=load_kernel(__package__,'histogram_private.metal')
     if fixed_parameters is None:fixed_parameters=ctx.upload(float1_bin_parameters(fixed_range,bins))
     inputs={'fixed':fixed,'moving':moving,'intensity':intensity,'bin_indices':bin_indices,'bin_fractions':bin_fractions,
             'fixed_params':fixed_parameters,
@@ -314,7 +202,7 @@ def histograms(ctx,fixed,moving,intensity,bins,fixed_range,moving_range,bin_indi
         source=source.replace('cubic(argument)','weights[n*'+str(weights.shape[1])+'+j-mi+1]')
         source=source.replace('cubic_derivative(argument)','weights[n*8+j-mi+5]' if P else '0.0f')
         name+='_cached_cubic'
-    merge_prefix='';active_chunks='meta[1]';merge_inputs={}
+    merge_inputs={}
     if selection is not None:
         if sample_count is None:raise ValueError('Indexed histogram needs a device sample count')
         inputs.update(selection=selection,sample_count=sample_count)
@@ -327,8 +215,7 @@ def histograms(ctx,fixed,moving,intensity,bins,fixed_range,moving_range,bin_indi
         name+='_indexed'
         # Extra allocated chunks must not enter the compensated merge: even a
         # zero add can consume a previous Kahan correction and change a bit.
-        merge_prefix='uint N=sample_count[0],block=metal::max(2048u,(N+127u)/128u),chunks=(N+block-1)/block;'
-        active_chunks='chunks';merge_inputs={'sample_count':sample_count}
+        merge_inputs={'sample_count':sample_count}
     sums,corrections,counts=ctx.call(name,source,inputs,[shape,shape,(chunks,bins+1)],work,[mx.float32,mx.float32,mx.uint32])
     if ('packed_mi_controls' in ctx.optimizations and 5<=bins<=32 and P<=12):
         from fast_ants.backends.metal.metrics.mattes.histogram import merge_histogram_controls
@@ -336,11 +223,12 @@ def histograms(ctx,fixed,moving,intensity,bins,fixed_range,moving_range,bin_indi
             ctx,sums,counts,bins,P,chunks,sample_count=sample_count if selection is not None else None)
         width=float(float1_bin_parameters(moving_range,bins)[0]) if moving_width is None else float(moving_width)
         return hist,fixed_counts,pdf,valid_count,width
-    merged=ctx.call('histogram_merge'+('_indexed' if selection is not None else ''),merge_prefix+'''uint i=thread_position_in_grid.x,S=meta[0];float2 v=float2(0);
-      for(uint c=0;c<'''+active_chunks+''';c++)v=compensated(v,data[c*S+i]);out0[i]=v.x;''',
+    indexed_flag=1 if selection is not None else 0
+    merged=ctx.call('histogram_merge'+('_indexed' if selection is not None else ''),
+      f'#define INDEXED {indexed_flag}\n' + load_kernel(__package__,'histogram_merge.metal'),
       {'data':sums,'meta':ctx.meta(bins*bins*K,chunks),**merge_inputs},[(bins,bins,K)],bins*bins*K)
-    merged_counts=ctx.call('histogram_counts'+('_indexed' if selection is not None else ''),merge_prefix+'''uint i=thread_position_in_grid.x,total=0;
-      for(uint c=0;c<'''+active_chunks+''';c++)total+=counts[c*(meta[0]+1)+i];out0[i]=total;''',
+    merged_counts=ctx.call('histogram_counts'+('_indexed' if selection is not None else ''),
+      f'#define INDEXED {indexed_flag}\n' + load_kernel(__package__,'histogram_counts.metal'),
       {'counts':counts,'meta':ctx.meta(bins,chunks),**merge_inputs},[(bins+1,)],bins+1,[mx.uint32])
     # Schedule both sibling reductions before the first host read; separate
     # control() calls would otherwise submit/wait on the count kernel later.
@@ -410,7 +298,7 @@ class MetalMattesMetric:
 
     def mask_and(self,valid,mask,transform):
         values,inside,_=self.sample(mask,transform,nearest=True)
-        return self.ctx.call('mi_mask_and','uint i=thread_position_in_grid.x;out0[i]=valid[i]&&inside[i]&&values[i]!=0;',
+        return self.ctx.call('mi_mask_and',load_kernel(__package__,'mi_mask_and.metal'),
             {'valid':valid,'inside':inside,'values':values},[valid.shape],valid.size,[mx.bool_])
 
     def image_range(self,image,mask):
@@ -419,7 +307,7 @@ class MetalMattesMetric:
         try:
             self.grid=image.grid;self.indices=dense.indices(self.ctx,image.grid.shape_zyx)
             values,valid,_=self.sample(mask,AffineTransform.identity(),nearest=True)
-            valid=self.ctx.call('range_mask','uint i=thread_position_in_grid.x;out0[i]=valid[i]&&values[i]!=0;',
+            valid=self.ctx.call('range_mask',load_kernel(__package__,'range_mask.metal'),
                 {'valid':valid,'values':values},[valid.shape],valid.size,[mx.bool_])
             selected,=compact(self.ctx,valid,image.data.reshape(-1))
             return dense.range32(self.ctx,selected)
@@ -630,7 +518,7 @@ class MetalMattesMetric:
             if 'async_control_prefetch' in self.ctx.optimizations:
                 self.ctx.submit(packet,reason='independent_mattes_trial')
         pair=self.ctx.call('mattes_control_pair32',
-            'uint i=thread_position_in_grid.x;out0[i]=i<3u?first[i]:second[i-3u];',
+            load_kernel(__package__,'mattes_control_pair32.metal'),
             {'first':packets[0],'second':packets[1]},[(6,)],6,[mx.uint32])
         words=self.ctx.control(pair,'mattes_final_pair',6)
         values=[]

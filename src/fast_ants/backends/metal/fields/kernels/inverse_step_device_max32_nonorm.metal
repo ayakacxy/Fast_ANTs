@@ -1,0 +1,13 @@
+uint3 p3=thread_position_in_grid;
+int3 n=int3(meta[0],meta[1],meta[2]);
+if(int(p3.x)>=n.x||int(p3.y)>=n.y||int(p3.z)>=n.z)return;
+int3 p=int3(p3);uint N=meta[0]*meta[1]*meta[2],i=idx(p.x,p.y,p.z,n);
+float r0=residual[i],r1=residual[N+i],r2=residual[2u*N+i];
+float s0=r0/spacing[0],s1=r1/spacing[1],s2=r2/spacing[2];
+float norm=metal::sqrt(s0*s0+s1*s1+s2*s2);
+float maximum=controls[2u*meta[4]+1u],eps=params[0];
+float factor=norm>eps*maximum?eps*maximum/norm:1.0f;
+bool is_edge=meta[3]&&edge(p,n);
+out0[i]=is_edge?0.0f:(current[i]-r0*factor*eps);
+out0[N+i]=is_edge?0.0f:(current[N+i]-r1*factor*eps);
+out0[2u*N+i]=is_edge?0.0f:(current[2u*N+i]-r2*factor*eps);

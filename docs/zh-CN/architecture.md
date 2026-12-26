@@ -8,6 +8,7 @@ Fast ANTs 将共享的图像几何、配置和主机端优化逻辑与各后端�
 
 ```text
 src/fast_ants/
+├── _kernels.py           # 随包 .cuh / .metal 内核源码加载器
 ├── api.py, cli.py, progress.py
 ├── core/                 # Images, grids, transforms, configuration, results
 ├── io/                   # NIfTI and transform I/O
@@ -17,14 +18,14 @@ src/fast_ants/
 │   │   ├── common/
 │   │   ├── fp64/
 │   │   └── fp32/
-│   ├── cuda/             # CuPy runtime, CUDA kernels, registration stages
+│   ├── cuda/             # CuPy 运行时、独立 kernels/*.cuh 与配准阶段
 │   └── metal/
-│       ├── runtime.py, types.py, ops.py
+│       ├── runtime.py, types.py, ops.py, kernels/*.metal
 │       ├── registration.py, linear.py, syn.py
 │       ├── images.py, filtering.py, preparation.py
-│       ├── metrics/mattes/
-│       ├── metrics/cc/
-│       └── fields/
+│       ├── metrics/mattes/  # Python 封装 + kernels/*.metal
+│       ├── metrics/cc/      # Python 封装 + kernels/*.metal
+│       └── fields/          # Python 封装 + kernels/*.metal
 ├── quality/
 └── presets/
 ```
@@ -69,7 +70,7 @@ Numba 将采样、有限差分、滤波、相似性度量与位移场运算编�
 
 ## Metal 算子
 
-[`MetalContext`](../../src/fast_ants/backends/metal/runtime.py) 管理自定义 Metal 内核编译、调度、设备数组、异步提交和 CPU/GPU 数据传输。[设备类型](../../src/fast_ants/backends/metal/types.py)将数组与 `Grid` 几何关联，[`MetalOps`](../../src/fast_ants/backends/metal/ops.py)组合图像、CC、位移场与 SyN 算子。
+[`MetalContext`](../../src/fast_ants/backends/metal/runtime.py) 管理自定义 Metal 内核编译（通过 `_kernels.py` 从各子模块的 `kernels/` 包读取独立 `.metal` 源码）、调度、设备数组、异步提交和 CPU/GPU 数据传输。[设备类型](../../src/fast_ants/backends/metal/types.py)将数组与 `Grid` 几何关联，[`MetalOps`](../../src/fast_ants/backends/metal/ops.py)组合图像、CC、位移场与 SyN 算子。
 
 Mattes 互信息拆分为采样、直方图构建、导数计算和 GPU 端汇总计算；局部 CC 提供短窗口、共享内存分块和通用邻域三条路径。配准期间图像和位移场常驻 GPU，CPU 负责小型几何计算与优化器决策，结束时再下载最终数组进行写出和 CPU 质量检查。
 
@@ -77,7 +78,7 @@ Mattes 互信息拆分为采样、直方图构建、导数计算和 GPU 端汇�
 
 ## CUDA 算子与配准
 
-[`CUDAContext`](../../src/fast_ants/backends/cuda/runtime.py) 管理 CuPy 设备数组、自定义 CUDA 内核编译与调度、同步以及 CPU/GPU 数据传输。[设备类型](../../src/fast_ants/backends/cuda/types.py)将连续 FP32 图像和位移场与共享 `Grid` 几何关联，[`CUDAImageOps`](../../src/fast_ants/backends/cuda/images.py)提供上传/下载、强度归一化、三线性/最近邻采样和物理梯度计算。
+[`CUDAContext`](../../src/fast_ants/backends/cuda/runtime.py) 管理 CuPy 设备数组、自定义 CUDA 内核编译（通过 `_kernels.py` 从各子模块的 `kernels/` 包读取独立 `.cuh` 源码）与调度、同步以及 CPU/GPU 数据传输。[设备类型](../../src/fast_ants/backends/cuda/types.py)将连续 FP32 图像和位移场与共享 `Grid` 几何关联，[`CUDAImageOps`](../../src/fast_ants/backends/cuda/images.py)提供上传/下载、强度归一化、三线性/最近邻采样和物理梯度计算。
 
 [`CUDAOps`](../../src/fast_ants/backends/cuda/ops.py)与[`register_cuda`](../../src/fast_ants/backends/cuda/registration.py)在 GPU 上以 FP32 执行高斯滤波、Mattes 互信息、双向局部 CC、位移场复合与求逆，小型几何矩阵、滤波系数和优化器控制留在 CPU 端（需要时以 FP64 计算）。`common.cuh` 沿用 FP32 的采样范围和边界规则。
 

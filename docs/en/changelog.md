@@ -2,6 +2,16 @@
 
 [English](changelog.md) · [简体中文](../zh-CN/changelog.md)
 
+## 0.5.0
+
+Reorganized the CUDA and Metal GPU backend codebase by separating all inline GPU kernel source strings from Python modules into standalone `.cuh` and `.metal` files under each backend submodule, improving readability, maintenance, and extensibility while preserving all v0.4.0 registration algorithms, CLI/API behavior, and performance.
+
+### Codebase structure and packaging
+
+- **Externalized GPU kernels**: moved 81 CUDA kernel files (`.cuh`) and 115 Metal kernel files (`.metal`) out of Python modules into eight `kernels/` subpackages under `backends/cuda/` and `backends/metal/` (core operators, `fields/`, `metrics/cc/`, and `metrics/mattes/`), and removed the legacy `fields/kernels.py` string-container modules.
+- **Shared kernel loader**: added `fast_ants._kernels.load_kernel` backed by `importlib.resources` and `functools.lru_cache` to load packaged kernel sources on demand.
+- **Packaging and documentation**: updated `pyproject.toml` (`package-data`), `MANIFEST.in`, [Architecture](architecture.md), and [Development guide](development.md) so wheels and source archives package and document all standalone `.metal`, `.cuh`, and `.cu` sources.
+
 ## 0.4.0
 
 Performance optimizations across CPU FP32, CPU FP64, NVIDIA CUDA FP32, and Apple Metal FP32, delivering substantial end-to-end speedups while maintaining registration accuracy and deformation regularity.

@@ -1,5 +1,6 @@
 """Geometry-aware local CC dispatch and shared score controls."""
 import numpy as np
+from fast_ants._kernels import load_kernel
 from fast_ants.backends.cuda.runtime import cp
 from fast_ants.backends.cuda.types import CUDAField
 from fast_ants.backends.cuda.metrics.cc import dense, tiled, window
@@ -14,7 +15,7 @@ class CUDACCOps:
         if not fixed.grid.same_geometry(moving.grid):raise ValueError('CC grid mismatch')
         if not isinstance(radius,int) or radius<0:raise ValueError('CC radius must be a nonnegative integer')
         if valid is None:
-            valid=self.context.call('valid_ones','out0[i]=true;',{},[fixed.data.shape],fixed.data.size,[cp.bool_])
+            valid=self.context.call('valid_ones',load_kernel(__package__,'valid_ones.cuh'),{},[fixed.data.shape],fixed.data.size,[cp.bool_])
         self.context.require(valid)
         if valid.dtype!=cp.bool_ or valid.shape!=fixed.data.shape:raise ValueError('CC validity grid/type mismatch')
         return valid

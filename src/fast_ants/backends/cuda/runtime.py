@@ -2,12 +2,15 @@
 
 from collections import Counter, OrderedDict
 from functools import lru_cache
-from pathlib import Path
 
 import cupy as cp
 import numpy as np
 
-HEADER = Path(__file__).with_name('common.cuh').read_text()
+from fast_ants._kernels import load_kernel
+
+HEADER = load_kernel(__package__, 'common.cuh', subdir='')
+_KERNEL_WRAPPER = load_kernel(__package__, 'kernel_wrapper.cuh')
+_KERNEL_CUSTOM_WRAPPER = load_kernel(__package__, 'kernel_custom_wrapper.cuh')
 DTYPES = {np.dtype('float32'): 'float', np.dtype('uint32'): 'unsigned int',
           np.dtype('int32'): 'int', np.dtype('bool'): 'bool'}
 OPTIONS = ('--std=c++11', '--fmad=false', '--prec-div=true', '--prec-sqrt=true')
@@ -18,10 +21,12 @@ def _kernel(name, declarations, source, outputs):
     arguments = [f'const {kind}* {key}' for key,kind in declarations]
     arguments += [f'{kind}* out{i}' for i,kind in enumerate(outputs)]
     arguments.append('const unsigned int nwork')
-    code = HEADER+'\nextern "C" __global__ void fastants_'+name+'('+', '.join(arguments)+''') {
-        unsigned int i=blockIdx.x*blockDim.x+threadIdx.x;
-        if(i>=nwork)return;
-        '''+source+'\n}\n'
+    code = HEADER + '\n' + (
+        _KERNEL_WRAPPER
+        .replace('__NAME__', name)
+        .replace('__ARGS__', ', '.join(arguments))
+        .replace('__BODY__', source)
+    )
     return cp.RawKernel(code, 'fastants_'+name, options=OPTIONS)
 
 
@@ -30,8 +35,12 @@ def _kernel_custom(name, declarations, source, outputs):
     arguments = [f'const {kind}* {key}' for key,kind in declarations]
     arguments += [f'{kind}* out{i}' for i,kind in enumerate(outputs)]
     arguments.append('const unsigned int nwork')
-    code = HEADER+'\nextern "C" __global__ void fastants_'+name+'('+', '.join(arguments)+''') {
-        '''+source+'\n}\n'
+    code = HEADER + '\n' + (
+        _KERNEL_CUSTOM_WRAPPER
+        .replace('__NAME__', name)
+        .replace('__ARGS__', ', '.join(arguments))
+        .replace('__BODY__', source)
+    )
     return cp.RawKernel(code, 'fastants_'+name, options=OPTIONS)
 
 

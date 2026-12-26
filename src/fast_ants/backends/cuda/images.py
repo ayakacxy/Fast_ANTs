@@ -1,5 +1,6 @@
 """Device image kernels and geometry-aware FP32 resampling."""
 import numpy as np
+from fast_ants._kernels import load_kernel
 from fast_ants.backends.cuda.runtime import CUDAContext, cp
 from fast_ants.backends.cuda.types import CUDAImage, CUDAField
 from fast_ants.core.types import Image
@@ -16,12 +17,11 @@ def _launch3d(nx, ny, nz):
 
 def zeros(ctx, shape):
     count = int(np.prod(shape))
-    return ctx.call('zeros', 'out0[i]=0.0f;', {}, [shape], count)
+    return ctx.call('zeros', load_kernel(__package__, 'zeros.cuh'), {}, [shape], count)
 
 
 def window(ctx, data, low, high, scale):
-    return ctx.call('window', '''float v=data[i];
-        out0[i]=params[2]==0?0.0f:(v<params[0]?0.0f:(v>params[1]?1.0f:(v-params[0])*params[2]));''',
+    return ctx.call('window', load_kernel(__package__, 'window.cuh'),
         {'data': data, 'params': ctx.geometry([low, high, scale])}, [data.shape], data.size)
 
 
@@ -29,32 +29,7 @@ def warp(ctx, data, field, linear, offset, field_linear, nearest=False):
     _, nz, ny, nx = field.shape
     iz, iy, ix = data.shape
     grid, block = _launch3d(nx, ny, nz)
-    return ctx.call('warp3d', '''
-        int3 n = make_int3(meta[0], meta[1], meta[2]), src = make_int3(meta[3], meta[4], meta[5]);
-        int px = int(blockIdx.x * blockDim.x + threadIdx.x);
-        int py = int(blockIdx.y * blockDim.y + threadIdx.y);
-        int pz = int(blockIdx.z * blockDim.z + threadIdx.z);
-        if (px >= n.x || py >= n.y || pz >= n.z) return;
-        unsigned int i = idx(px, py, pz, n);
-        unsigned int count = static_cast<unsigned int>(n.x) * n.y * n.z;
-        float fv[3] = {field[i], field[count + i], field[2u * count + i]};
-        float q[3];
-        for (int c = 0; c < 3; c++) {
-          float v = offset[c] + linear[c * 3] * float(px) + linear[c * 3 + 1] * float(py) + linear[c * 3 + 2] * float(pz);
-          for (int j = 0; j < 3; j++) v += fl[c * 3 + j] * fv[j];
-          q[c] = v;
-        }
-        float3 point = make_float3(q[0], q[1], q[2]);
-        float v = 0.0f;
-        if (inside(point, src)) {
-          if (meta[6]) {
-            int x = min(int(floorf(point.x + 0.5f)), src.x - 1);
-            int y = min(int(floorf(point.y + 0.5f)), src.y - 1);
-            int z = min(int(floorf(point.z + 0.5f)), src.z - 1);
-            v = data[idx(x, y, z, src)];
-          } else v = sample1(data, point, src);
-        }
-        out0[i] = v;''',
+    return ctx.call('warp3d', load_kernel(__package__, 'warp3d.cuh'),
         {'data': data, 'field': field, 'linear': ctx.geometry(linear), 'offset': ctx.geometry(offset),
          'fl': ctx.geometry(field_linear), 'meta': ctx.meta(nx, ny, nz, ix, iy, iz, int(nearest))},
         [(nz, ny, nx)], nx * ny * nz, grid=grid, block=block)
@@ -64,24 +39,7 @@ def gradient_axial(ctx, data, spacing):
     """7-load central difference gradient for axis-aligned grids (shift == 0.5 * I)."""
     nz, ny, nx = data.shape
     grid, block = _launch3d(nx, ny, nz)
-    return ctx.call('gradient_axial3d', '''
-        int3 n = make_int3(meta[0], meta[1], meta[2]);
-        int px = int(blockIdx.x * blockDim.x + threadIdx.x);
-        int py = int(blockIdx.y * blockDim.y + threadIdx.y);
-        int pz = int(blockIdx.z * blockDim.z + threadIdx.z);
-        if (px >= n.x || py >= n.y || pz >= n.z) return;
-        unsigned int i = idx(px, py, pz, n);
-        unsigned int count = static_cast<unsigned int>(n.x) * n.y * n.z;
-        float anchor = data[i];
-        auto ax_diff = [&](int pos, int len, unsigned int stride) {
-          if (len < 2 || pos >= len - 1) return 0.0f;
-          float hi = (data[i + stride] - anchor) * 0.5f;
-          float lo = (pos == 0) ? 0.0f : (data[i - stride] - anchor) * 0.5f;
-          return hi - lo;
-        };
-        out0[i] = ax_diff(px, n.x, 1u) / spacing[0];
-        out0[count + i] = ax_diff(py, n.y, static_cast<unsigned int>(n.x)) / spacing[1];
-        out0[2u * count + i] = ax_diff(pz, n.z, static_cast<unsigned int>(n.x) * n.y) / spacing[2];''',
+    return ctx.call('gradient_axial3d', load_kernel(__package__, 'gradient_axial3d.cuh'),
         {'data': data, 'spacing': ctx.geometry(spacing), 'meta': ctx.meta(nx, ny, nz)},
         [(3, nz, ny, nx)], data.size, grid=grid, block=block)
 
@@ -94,20 +52,8 @@ def gradient(ctx, data, shift, spacing):
             np.all(np.abs(np.diag(shift_arr) - 0.5) <= 1e-6)):
         return gradient_axial(ctx, data, spacing)
     grid, block = _launch3d(nx, ny, nz)
-    return ctx.call('gradient3d', '''
-        int3 n = make_int3(meta[0], meta[1], meta[2]);
-        int px = int(blockIdx.x * blockDim.x + threadIdx.x);
-        int py = int(blockIdx.y * blockDim.y + threadIdx.y);
-        int pz = int(blockIdx.z * blockDim.z + threadIdx.z);
-        if (px >= n.x || py >= n.y || pz >= n.z) return;
-        unsigned int i = idx(px, py, pz, n);
-        unsigned int count = static_cast<unsigned int>(n.x) * n.y * n.z;
-        float anchor = data[i];
-        for (int c = 0; c < 3; c++) {
-          float3 a = make_float3(float(px) + shift[c], float(py) + shift[3 + c], float(pz) + shift[6 + c]);
-          float3 b = make_float3(float(px) - shift[c], float(py) - shift[3 + c], float(pz) - shift[6 + c]);
-          out0[c * count + i] = inside(a, n) && inside(b, n) ? (sample1(data, a, n, anchor) - sample1(data, b, n, anchor)) / spacing[c] : 0.0f;
-        }''', {'data': data, 'shift': ctx.geometry(shift), 'spacing': ctx.geometry(spacing), 'meta': ctx.meta(nx, ny, nz)},
+    return ctx.call('gradient3d', load_kernel(__package__, 'gradient3d.cuh'),
+        {'data': data, 'shift': ctx.geometry(shift), 'spacing': ctx.geometry(spacing), 'meta': ctx.meta(nx, ny, nz)},
         [(3, nz, ny, nx)], data.size, grid=grid, block=block)
 
 

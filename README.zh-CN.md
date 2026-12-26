@@ -4,7 +4,7 @@
 
 **基于 ANTs 配准算法的 Python 加速实现。**
 
-[![Version: 0.4.0](https://img.shields.io/badge/Version-0.4.0-5D5FEF)](docs/zh-CN/changelog.md)
+[![Version: 0.5.0](https://img.shields.io/badge/Version-0.5.0-5D5FEF)](docs/zh-CN/changelog.md)
 [![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-blue)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![CPU: Numba](https://img.shields.io/badge/CPU-Numba-00A3E0)](docs/zh-CN/optimizations.md)
@@ -87,20 +87,20 @@ Python 发行包名、导入模块名和命令行入口均为 `fast_ants`（要�
 
 ```bash
 python -m pip wheel . --no-deps -w dist
-python -m pip install ./dist/fast_ants-0.4.0-py3-none-any.whl
+python -m pip install ./dist/fast_ants-0.5.0-py3-none-any.whl
 ```
 
 如需启用 GPU 后端，安装对应的可选依赖：
 
 ```bash
 # Apple Silicon macOS（Metal / MLX）
-python -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl[metal]'
+python -m pip install './dist/fast_ants-0.5.0-py3-none-any.whl[metal]'
 
 # NVIDIA GPU，CUDA 12.x（CuPy）
-python -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl[cuda]'
+python -m pip install './dist/fast_ants-0.5.0-py3-none-any.whl[cuda]'
 
 # NVIDIA GPU，CUDA 13.x（CuPy）
-python -m pip install './dist/fast_ants-0.4.0-py3-none-any.whl[cuda13]'
+python -m pip install './dist/fast_ants-0.5.0-py3-none-any.whl[cuda13]'
 ```
 
 同一环境只需安装与本机 CUDA 版本匹配的一种 CuPy。CPU 后端仅依赖 NumPy、NiBabel 和 Numba，无需安装 GPU 运行库。Windows PowerShell 命令、源码可编辑安装及 conda 环境配置见[安装说明](docs/zh-CN/installation.md)。

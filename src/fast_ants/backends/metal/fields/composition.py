@@ -9,6 +9,7 @@ so it does not allocate or scan a separate scaled update field.
 
 import numpy as np
 
+from fast_ants._kernels import load_kernel
 from fast_ants.backends.metal import dense
 from fast_ants.backends.metal import reductions
 from fast_ants.backends.metal.runtime import mx
@@ -18,30 +19,7 @@ from fast_ants.backends.metal.runtime import mx
 # implicit FMA/reassociation, and every vertex multiplication stores a float
 # before either differences or interpolation weights are applied. In particular,
 # sample1(unscaled)*factor would cross the old FP32 assignment boundaries.
-_SCALED_COMPOSE = dense._COMPOSE_COORDINATES + '''
-  for(int c=0;c<3;c++){
-    float sampled=0.0f;
-    if(valid){
-      float3 point=metal::clamp(q,float3(0),float3(src-1));
-      int3 lo=int3(metal::floor(point)),hi=metal::min(lo+1,src-1);
-      float3 d=point-float3(lo);uint base=c*O;
-      float a000=outer[base+idx(lo.x,lo.y,lo.z,src)]*factor[0];
-      float a100=outer[base+idx(hi.x,lo.y,lo.z,src)]*factor[0];
-      float a010=outer[base+idx(lo.x,hi.y,lo.z,src)]*factor[0];
-      float a110=outer[base+idx(hi.x,hi.y,lo.z,src)]*factor[0];
-      float a001=outer[base+idx(lo.x,lo.y,hi.z,src)]*factor[0];
-      float a101=outer[base+idx(hi.x,lo.y,hi.z,src)]*factor[0];
-      float a011=outer[base+idx(lo.x,hi.y,hi.z,src)]*factor[0];
-      float a111=outer[base+idx(hi.x,hi.y,hi.z,src)]*factor[0];
-      float aa=(a000-0.0f)+(a100-a000)*d.x;
-      float bb=(a010-0.0f)+(a110-a010)*d.x;
-      float cc=(a001-0.0f)+(a101-a001)*d.x;
-      float dd=(a011-0.0f)+(a111-a011)*d.x;
-      float low=aa+(bb-aa)*d.y,high=cc+(dd-cc)*d.y;
-      sampled=low+(high-low)*d.z;
-    }
-    out0[c*N+i]=inner[c*N+i]+sampled;
-  }'''
+_SCALED_COMPOSE = dense._COMPOSE_COORDINATES + load_kernel(__package__, 'scaled_compose32_body.metal')
 
 
 def _compose_scaled(ctx, outer, inner, factor):
@@ -86,7 +64,7 @@ def scaled_compose_pair(ops, fields, inners, learning_rate=.1):
     candidates=[reductions.maximum_vector(ctx,field.data,field.grid.spacing_xyz)
                 for field in fields]
     packed=ctx.call('scaled_compose_maximum_pair32',
-        'uint i=thread_position_in_grid.x;out0[i]=i<3u?first[i]:second[i-3u];',
+        load_kernel(__package__, 'scaled_compose_maximum_pair32.metal'),
         {'first':candidates[0],'second':candidates[1]},[(6,)],6)
     vectors=ctx.control(packed,'scaled_compose_maxima',6).reshape(2,3)
     target=float(np.float32(learning_rate))
@@ -113,57 +91,8 @@ def _compose_scaled_device(ctx, outer, inner, max_vector, spacing, target):
         outer.grid.shape_zyx == inner.grid.shape_zyx
         and np.array_equal(outer.grid.index_to_lps, inner.grid.index_to_lps))
     tg3d = (min(nx, 16), min(ny, 4), min(nz, 4))
-    coord_block = ('''
-      float3 q;
-      for (int c = 0; c < 3; c++)
-        q[c] = float(p[c])
-             + inverse[c*3]*inner[i] + inverse[c*3+1]*inner[N+i] + inverse[c*3+2]*inner[2u*N+i];'''
-        if same_grid else '''
-      float3 q;
-      for (int c = 0; c < 3; c++) {
-        float v = offset[c] + linear[c*3]*float(p.x) + linear[c*3+1]*float(p.y) + linear[c*3+2]*float(p.z);
-        for (int j = 0; j < 3; j++) v += inverse[c*3+j]*inner[j*N+i];
-        q[c] = v;
-      }''')
-    source = '''
-      uint3 p3 = thread_position_in_grid;
-      int3 n = int3(meta[0], meta[1], meta[2]), src = int3(meta[3], meta[4], meta[5]);
-      if (int(p3.x) >= n.x || int(p3.y) >= n.y || int(p3.z) >= n.z) return;
-      int3 p = int3(p3); uint N = meta[0]*meta[1]*meta[2], O = meta[3]*meta[4]*meta[5];
-      uint i = idx(p.x, p.y, p.z, n);
-      float s0 = max_vec[0] / spacing[0], s1 = max_vec[1] / spacing[1], s2 = max_vec[2] / spacing[2];
-      float maximum = metal::sqrt(s0*s0 + s1*s1 + s2*s2);
-      float fac = maximum > 0.0f ? (target[0] / maximum) : target[0];
-    ''' + coord_block + '''
-      bool valid = inside(q, src);
-      uint o000=0,o100=0,o010=0,o110=0,o001=0,o101=0,o011=0,o111=0;
-      float dx=0,dy=0,dz=0;
-      if (valid) {
-        float3 pt = metal::clamp(q, float3(0), float3(src - 1));
-        int3 lo = int3(metal::floor(pt)), hi = metal::min(lo + 1, src - 1);
-        float3 d = pt - float3(lo); dx = d.x; dy = d.y; dz = d.z;
-        o000 = idx(lo.x, lo.y, lo.z, src); o100 = idx(hi.x, lo.y, lo.z, src);
-        o010 = idx(lo.x, hi.y, lo.z, src); o110 = idx(hi.x, hi.y, lo.z, src);
-        o001 = idx(lo.x, lo.y, hi.z, src); o101 = idx(hi.x, lo.y, hi.z, src);
-        o011 = idx(lo.x, hi.y, hi.z, src); o111 = idx(hi.x, hi.y, hi.z, src);
-      }
-      for (int c = 0; c < 3; c++) {
-        float sampled = 0.0f;
-        if (valid) {
-          uint base = uint(c) * O;
-          float a000 = outer[base + o000] * fac, a100 = outer[base + o100] * fac;
-          float a010 = outer[base + o010] * fac, a110 = outer[base + o110] * fac;
-          float a001 = outer[base + o001] * fac, a101 = outer[base + o101] * fac;
-          float a011 = outer[base + o011] * fac, a111 = outer[base + o111] * fac;
-          float aa = a000 + (a100 - a000) * dx;
-          float bb = a010 + (a110 - a010) * dx;
-          float cc = a001 + (a101 - a001) * dx;
-          float dd = a011 + (a111 - a011) * dx;
-          float low = aa + (bb - aa) * dy, high = cc + (dd - cc) * dy;
-          sampled = low + (high - low) * dz;
-        }
-        out0[c * N + i] = inner[c * N + i] + sampled;
-      }'''
+    source = (f'#define SAME_GRID {1 if same_grid else 0}\n'
+              + load_kernel(__package__, 'scaled_compose_device32.metal'))
     inputs = {
         'outer': outer.data, 'inner': inner.data, 'max_vec': max_vector,
         'spacing': ctx.upload(spacing), 'target': ctx.upload([target]),
@@ -189,11 +118,8 @@ def scaled_compose_pair_device(ops, fields, inners, learning_rate=.1, *, max_til
         if tiles is not None:
             scores, indices = tiles
             n = field.data.size // 3
-            vec = ctx.call('maximum_vector_merge', '''float maximum=0;uint selected=0;
-              for(uint b=0;b<meta[1];b++){
-                if(scores[b]>maximum||(scores[b]==maximum&&indices[b]<selected)){
-                  maximum=scores[b];selected=indices[b];}}
-              for(int c=0;c<3;c++)out0[c]=field[c*meta[0]+selected];''',
+            vec = ctx.call('maximum_vector_merge',
+              load_kernel('fast_ants.backends.metal', 'maximum_vector_merge.metal'),
               {'field': field.data, 'scores': scores, 'indices': indices,
                'meta': ctx.meta(n, scores.size)}, [(3,)], 1)
         else:
@@ -204,6 +130,6 @@ def scaled_compose_pair_device(ops, fields, inners, learning_rate=.1, *, max_til
         for field, inner, vec in zip(fields, inners, vectors)
     ]
     packed_max = ctx.call('scaled_compose_maximum_pair32',
-        'uint i=thread_position_in_grid.x;out0[i]=i<3u?first[i]:second[i-3u];',
+        load_kernel(__package__, 'scaled_compose_maximum_pair32.metal'),
         {'first': vectors[0], 'second': vectors[1]}, [(6,)], 6)
     return outputs[0], outputs[1], packed_max, target
