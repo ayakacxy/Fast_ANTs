@@ -500,26 +500,32 @@ def pack_field_into(values,packed):
     return packed
 
 
-@njit(cache=True, fastmath=False)
-def _inversion_update_nonorm_row(inverse, residual, sx, sy, sz, maximum, epsilon,
-                                 enforce_boundary, z, y, output):
+@njit(cache=True, fastmath=False, error_model="numpy")
+def _inversion_update_nonorm_row(inverse, residual, sx, sy, sz, limit, use_fast, inv0, inv1, inv2, bsq,
+                                 epsilon, enforce_boundary, z, y, output):
     _, nz, ny, nx = inverse.shape
     finite = True
-    limit = epsilon * maximum
     boundary_yz = y == 0 or z == 0 or (y == ny - 1) or (z == nz - 1)
     for x in range(nx):
-        v0 = residual[0, z, y, x]
-        v1 = residual[1, z, y, x]
-        v2 = residual[2, z, y, x]
-        q0, q1, q2 = v0 / sx, v1 / sy, v2 / sz
-        norm = math.sqrt(q0 * q0 + q1 * q1 + q2 * q2)
-        factor = limit / norm if norm > limit else 1.0
-        scale = factor * epsilon
         if enforce_boundary and (boundary_yz or x == 0 or x == nx - 1):
             output[0, z, y, x] = 0.0
             output[1, z, y, x] = 0.0
             output[2, z, y, x] = 0.0
         else:
+            v0 = residual[0, z, y, x]
+            v1 = residual[1, z, y, x]
+            v2 = residual[2, z, y, x]
+            factor = 1.0
+            skip = False
+            if use_fast:
+                q0, q1, q2 = v0 * inv0, v1 * inv1, v2 * inv2
+                if q0 * q0 + q1 * q1 + q2 * q2 < bsq:
+                    skip = True
+            if not skip:
+                q0, q1, q2 = v0 / sx, v1 / sy, v2 / sz
+                norm = math.sqrt(q0 * q0 + q1 * q1 + q2 * q2)
+                factor = limit / norm if norm > limit else 1.0
+            scale = factor * epsilon
             o0 = inverse[0, z, y, x] - v0 * scale
             o1 = inverse[1, z, y, x] - v1 * scale
             o2 = inverse[2, z, y, x] - v2 * scale
@@ -531,22 +537,33 @@ def _inversion_update_nonorm_row(inverse, residual, sx, sy, sz, maximum, epsilon
     return finite
 
 
-@njit(cache=True, fastmath=False, parallel=True)
+@njit(cache=True, fastmath=False, error_model="numpy", parallel=True)
 def _inversion_update_nonorm_into(inverse, residual, spacing, maximum, epsilon,
                                   enforce_boundary, output, finite, use_parallel):
     _, nz, ny, nx = inverse.shape
     sx, sy, sz = spacing[0], spacing[1], spacing[2]
+    limit = epsilon * maximum
+    use_fast = False
+    inv0 = inv1 = inv2 = bsq = 0.0
+    if (math.isfinite(sx) and math.isfinite(sy) and math.isfinite(sz)
+            and 1e-100 <= sx <= 1e100 and 1e-100 <= sy <= 1e100 and 1e-100 <= sz <= 1e100
+            and math.isfinite(limit) and 1e-100 <= limit <= 1e100):
+        inv0 = 1.0 / sx; inv1 = 1.0 / sy; inv2 = 1.0 / sz
+        b = limit * 0.999999999
+        bsq = b * b
+        if math.isfinite(inv0) and math.isfinite(inv1) and math.isfinite(inv2) and math.isfinite(bsq) and bsq > 0.0:
+            use_fast = True
     if not use_parallel:
         for row in range(nz * ny):
             finite[row // ny, row % ny] = _inversion_update_nonorm_row(
-                inverse, residual, sx, sy, sz, maximum, epsilon, enforce_boundary,
-                row // ny, row % ny, output)
+                inverse, residual, sx, sy, sz, limit, use_fast, inv0, inv1, inv2, bsq,
+                epsilon, enforce_boundary, row // ny, row % ny, output)
     else:
         for task in prange(nz * ny):
             row = np.int64(task)
             finite[row // ny, row % ny] = _inversion_update_nonorm_row(
-                inverse, residual, sx, sy, sz, maximum, epsilon, enforce_boundary,
-                row // ny, row % ny, output)
+                inverse, residual, sx, sy, sz, limit, use_fast, inv0, inv1, inv2, bsq,
+                epsilon, enforce_boundary, row // ny, row % ny, output)
     return output, finite
 
 
@@ -624,19 +641,322 @@ def _scaled_compose_arrays_row(outer, outer_scale, inner, inner_linear, inner_or
             output[2, z, y, x] = u2 + d2
 
 
-@njit(cache=True, fastmath=False, parallel=True)
+@njit(cache=True, fastmath=False, error_model="numpy", inline="always")
+def _scaled_trilin_interior64(o0, o1, o2, b00, oy_ox, ox, dx, dy, dz, scale):
+    b01 = b00 + ox
+    b10 = b00 + oy_ox
+    b11 = b10 + ox
+
+    a0 = o0[b00] * scale; b0 = o0[b01] * scale; c0 = o0[b10] * scale; d0 = o0[b11] * scale
+    a = fma64(o0[b00 + 1] * scale - a0, dx, a0)
+    b = fma64(o0[b01 + 1] * scale - b0, dx, b0)
+    cc = fma64(o0[b10 + 1] * scale - c0, dx, c0)
+    d = fma64(o0[b11 + 1] * scale - d0, dx, d0)
+    lo, hi = fma64(b - a, dy, a), fma64(d - cc, dy, cc)
+    r0 = fma64(hi - lo, dz, lo)
+
+    a0 = o1[b00] * scale; b0 = o1[b01] * scale; c0 = o1[b10] * scale; d0 = o1[b11] * scale
+    a = fma64(o1[b00 + 1] * scale - a0, dx, a0)
+    b = fma64(o1[b01 + 1] * scale - b0, dx, b0)
+    cc = fma64(o1[b10 + 1] * scale - c0, dx, c0)
+    d = fma64(o1[b11 + 1] * scale - d0, dx, d0)
+    lo, hi = fma64(b - a, dy, a), fma64(d - cc, dy, cc)
+    r1 = fma64(hi - lo, dz, lo)
+
+    a0 = o2[b00] * scale; b0 = o2[b01] * scale; c0 = o2[b10] * scale; d0 = o2[b11] * scale
+    a = fma64(o2[b00 + 1] * scale - a0, dx, a0)
+    b = fma64(o2[b01 + 1] * scale - b0, dx, b0)
+    cc = fma64(o2[b10 + 1] * scale - c0, dx, c0)
+    d = fma64(o2[b11 + 1] * scale - d0, dx, d0)
+    lo, hi = fma64(b - a, dy, a), fma64(d - cc, dy, cc)
+    r2 = fma64(hi - lo, dz, lo)
+    return r0, r1, r2
+
+
+@njit(cache=True, fastmath=False, error_model="numpy", parallel=True)
 def scaled_compose_arrays_into(outer, outer_scale, inner, inner_linear, inner_origin,
-                             outer_origin, outer_inverse, world_rounding, output, valid, use_parallel):
+                               outer_origin, outer_inverse, world_rounding, output, valid,
+                               use_parallel, write_valid=True):
     _, nz, ny, nx = inner.shape
+    _, oz, oy, ox = outer.shape
+    if nz == 0 or ny == 0 or nx == 0:
+        return output, valid
+    o0 = outer[0].reshape(-1); o1 = outer[1].reshape(-1); o2 = outer[2].reshape(-1)
+    oy_ox = np.int64(oy) * np.int64(ox)
+    ox_m1 = float(ox - 1); oy_m1 = float(oy - 1); oz_m1 = float(oz - 1)
+    il00, il01, il02 = inner_linear[0, 0], inner_linear[0, 1], inner_linear[0, 2]
+    il10, il11, il12 = inner_linear[1, 0], inner_linear[1, 1], inner_linear[1, 2]
+    il20, il21, il22 = inner_linear[2, 0], inner_linear[2, 1], inner_linear[2, 2]
+    oi00, oi01, oi02 = outer_inverse[0, 0], outer_inverse[0, 1], outer_inverse[0, 2]
+    oi10, oi11, oi12 = outer_inverse[1, 0], outer_inverse[1, 1], outer_inverse[1, 2]
+    oi20, oi21, oi22 = outer_inverse[2, 0], outer_inverse[2, 1], outer_inverse[2, 2]
+    io0, io1, io2 = inner_origin[0], inner_origin[1], inner_origin[2]
+    oo0, oo1, oo2 = outer_origin[0], outer_origin[1], outer_origin[2]
+    di0 = io0 - oo0; di1 = io1 - oo1; di2 = io2 - oo2
     if use_parallel:
-        for task in prange(nz * ny):
-            row = np.int64(task)
-            _scaled_compose_arrays_row(
-                outer, outer_scale, inner, inner_linear, inner_origin,
-                outer_origin, outer_inverse, world_rounding, row // ny, row % ny, output, valid)
+        for task in prange(nz):
+            z = np.int64(task)
+            b00_r = np.empty(nx, np.int64)
+            dx_r = np.empty(nx, np.float64)
+            dy_r = np.empty(nx, np.float64)
+            dz_r = np.empty(nx, np.float64)
+            for y in range(ny):
+                py0 = io0 + il01 * y + il02 * z
+                py1 = io1 + il11 * y + il12 * z
+                py2 = io2 + il21 * y + il22 * z
+                all_int = True
+                for x in range(nx):
+                    p0 = py0 + il00 * x; u0 = inner[0, z, y, x]
+                    p1 = py1 + il10 * x; u1 = inner[1, z, y, x]
+                    p2 = py2 + il20 * x; u2 = inner[2, z, y, x]
+                    if world_rounding:
+                        l0 = p0 + u0 - oo0; l1 = p1 + u1 - oo1; l2 = p2 + u2 - oo2
+                    else:
+                        l0 = di0 + il00 * x + il01 * y + il02 * z + u0
+                        l1 = di1 + il10 * x + il11 * y + il12 * z + u1
+                        l2 = di2 + il20 * x + il21 * y + il22 * z + u2
+                    i0 = 0.0 + oi00 * l0 + oi01 * l1 + oi02 * l2
+                    i1 = 0.0 + oi10 * l0 + oi11 * l1 + oi12 * l2
+                    i2 = 0.0 + oi20 * l0 + oi21 * l1 + oi22 * l2
+                    if 0.0 <= i0 < ox_m1 and 0.0 <= i1 < oy_m1 and 0.0 <= i2 < oz_m1:
+                        x0 = int(i0); y0 = int(i1); z0 = int(i2)
+                        b00_r[x] = np.int64(z0) * oy_ox + np.int64(y0) * ox + np.int64(x0)
+                        dx_r[x] = i0 - x0; dy_r[x] = i1 - y0; dz_r[x] = i2 - z0
+                        if write_valid:
+                            valid[z, y, x] = True
+                    else:
+                        all_int = False
+                        b00_r[x] = -1
+                        dx_r[x] = i0; dy_r[x] = i1; dz_r[x] = i2
+                if all_int:
+                    for c in range(3):
+                        oc = o0 if c == 0 else (o1 if c == 1 else o2)
+                        pyc = py0 if c == 0 else (py1 if c == 1 else py2)
+                        ilc = il00 if c == 0 else (il10 if c == 1 else il20)
+                        for x in range(nx):
+                            b00 = b00_r[x]; b01 = b00 + ox; b10 = b00 + oy_ox; b11 = b10 + ox
+                            dx = dx_r[x]; dy = dy_r[x]; dz = dz_r[x]
+                            a0 = oc[b00] * outer_scale; b0 = oc[b01] * outer_scale
+                            c0 = oc[b10] * outer_scale; d0 = oc[b11] * outer_scale
+                            a = fma64(oc[b00 + 1] * outer_scale - a0, dx, a0)
+                            b = fma64(oc[b01 + 1] * outer_scale - b0, dx, b0)
+                            cc = fma64(oc[b10 + 1] * outer_scale - c0, dx, c0)
+                            d = fma64(oc[b11 + 1] * outer_scale - d0, dx, d0)
+                            lo, hi = fma64(b - a, dy, a), fma64(d - cc, dy, cc)
+                            dv = fma64(hi - lo, dz, lo)
+                            u = inner[c, z, y, x]
+                            if world_rounding:
+                                pc = pyc + ilc * x
+                                output[c, z, y, x] = pc + u + dv - pc
+                            else:
+                                output[c, z, y, x] = u + dv
+                else:
+                    for x in range(nx):
+                        b00 = b00_r[x]
+                        if b00 >= 0:
+                            b01 = b00 + ox; b10 = b00 + oy_ox; b11 = b10 + ox
+                            dx = dx_r[x]; dy = dy_r[x]; dz = dz_r[x]
+                            for c in range(3):
+                                oc = o0 if c == 0 else (o1 if c == 1 else o2)
+                                a0 = oc[b00] * outer_scale; b0 = oc[b01] * outer_scale
+                                c0 = oc[b10] * outer_scale; d0 = oc[b11] * outer_scale
+                                a = fma64(oc[b00 + 1] * outer_scale - a0, dx, a0)
+                                b = fma64(oc[b01 + 1] * outer_scale - b0, dx, b0)
+                                cc = fma64(oc[b10 + 1] * outer_scale - c0, dx, c0)
+                                d = fma64(oc[b11 + 1] * outer_scale - d0, dx, d0)
+                                lo, hi = fma64(b - a, dy, a), fma64(d - cc, dy, cc)
+                                dv = fma64(hi - lo, dz, lo)
+                                u = inner[c, z, y, x]
+                                if world_rounding:
+                                    pc = (py0 + il00 * x) if c == 0 else ((py1 + il10 * x) if c == 1 else (py2 + il20 * x))
+                                    output[c, z, y, x] = pc + u + dv - pc
+                                else:
+                                    output[c, z, y, x] = u + dv
+                        else:
+                            i0 = dx_r[x]; i1 = dy_r[x]; i2 = dz_r[x]
+                            if inside(i0, i1, i2, ox, oy, oz):
+                                good = True
+                                d0, d1, d2 = _vector_scaled(outer, outer_scale, i0, i1, i2)
+                            else:
+                                good = False
+                                d0, d1, d2 = 0.0, 0.0, 0.0
+                            if write_valid:
+                                valid[z, y, x] = good
+                            if world_rounding:
+                                p0 = py0 + il00 * x; p1 = py1 + il10 * x; p2 = py2 + il20 * x
+                                output[0, z, y, x] = p0 + inner[0, z, y, x] + d0 - p0
+                                output[1, z, y, x] = p1 + inner[1, z, y, x] + d1 - p1
+                                output[2, z, y, x] = p2 + inner[2, z, y, x] + d2 - p2
+                            else:
+                                output[0, z, y, x] = inner[0, z, y, x] + d0
+                                output[1, z, y, x] = inner[1, z, y, x] + d1
+                                output[2, z, y, x] = inner[2, z, y, x] + d2
     else:
         for row in range(nz * ny):
+            z, y = row // ny, row % ny
             _scaled_compose_arrays_row(
                 outer, outer_scale, inner, inner_linear, inner_origin,
-                outer_origin, outer_inverse, world_rounding, row // ny, row % ny, output, valid)
+                outer_origin, outer_inverse, world_rounding, z, y, output, valid)
     return output, valid
+
+
+@njit(cache=True, fastmath=False, error_model="numpy", parallel=True)
+def scaled_compose_arrays_into_packed(outer, outer_scale, inner, inner_linear, inner_origin,
+                                      outer_origin, outer_inverse, world_rounding,
+                                      output, packed_output, use_parallel):
+    _, nz, ny, nx = inner.shape
+    _, oz, oy, ox = outer.shape
+    if nz == 0 or ny == 0 or nx == 0:
+        return output
+    o0 = outer[0].reshape(-1); o1 = outer[1].reshape(-1); o2 = outer[2].reshape(-1)
+    oy_ox = np.int64(oy) * np.int64(ox)
+    ox_m1 = float(ox - 1); oy_m1 = float(oy - 1); oz_m1 = float(oz - 1)
+    il00, il01, il02 = inner_linear[0, 0], inner_linear[0, 1], inner_linear[0, 2]
+    il10, il11, il12 = inner_linear[1, 0], inner_linear[1, 1], inner_linear[1, 2]
+    il20, il21, il22 = inner_linear[2, 0], inner_linear[2, 1], inner_linear[2, 2]
+    oi00, oi01, oi02 = outer_inverse[0, 0], outer_inverse[0, 1], outer_inverse[0, 2]
+    oi10, oi11, oi12 = outer_inverse[1, 0], outer_inverse[1, 1], outer_inverse[1, 2]
+    oi20, oi21, oi22 = outer_inverse[2, 0], outer_inverse[2, 1], outer_inverse[2, 2]
+    io0, io1, io2 = inner_origin[0], inner_origin[1], inner_origin[2]
+    oo0, oo1, oo2 = outer_origin[0], outer_origin[1], outer_origin[2]
+    di0 = io0 - oo0; di1 = io1 - oo1; di2 = io2 - oo2
+    if use_parallel:
+        for task in prange(nz):
+            z = np.int64(task)
+            b00_r = np.empty(nx, np.int64)
+            dx_r = np.empty(nx, np.float64)
+            dy_r = np.empty(nx, np.float64)
+            dz_r = np.empty(nx, np.float64)
+            r0_r = np.empty(nx, np.float64)
+            r1_r = np.empty(nx, np.float64)
+            r2_r = np.empty(nx, np.float64)
+            for y in range(ny):
+                py0 = io0 + il01 * y + il02 * z
+                py1 = io1 + il11 * y + il12 * z
+                py2 = io2 + il21 * y + il22 * z
+                all_int = True
+                for x in range(nx):
+                    p0 = py0 + il00 * x; u0 = inner[0, z, y, x]
+                    p1 = py1 + il10 * x; u1 = inner[1, z, y, x]
+                    p2 = py2 + il20 * x; u2 = inner[2, z, y, x]
+                    if world_rounding:
+                        l0 = p0 + u0 - oo0; l1 = p1 + u1 - oo1; l2 = p2 + u2 - oo2
+                    else:
+                        l0 = di0 + il00 * x + il01 * y + il02 * z + u0
+                        l1 = di1 + il10 * x + il11 * y + il12 * z + u1
+                        l2 = di2 + il20 * x + il21 * y + il22 * z + u2
+                    i0 = 0.0 + oi00 * l0 + oi01 * l1 + oi02 * l2
+                    i1 = 0.0 + oi10 * l0 + oi11 * l1 + oi12 * l2
+                    i2 = 0.0 + oi20 * l0 + oi21 * l1 + oi22 * l2
+                    if 0.0 <= i0 < ox_m1 and 0.0 <= i1 < oy_m1 and 0.0 <= i2 < oz_m1:
+                        x0 = int(i0); y0 = int(i1); z0 = int(i2)
+                        b00_r[x] = np.int64(z0) * oy_ox + np.int64(y0) * ox + np.int64(x0)
+                        dx_r[x] = i0 - x0; dy_r[x] = i1 - y0; dz_r[x] = i2 - z0
+                    else:
+                        all_int = False
+                        b00_r[x] = -1
+                        dx_r[x] = i0; dy_r[x] = i1; dz_r[x] = i2
+                if all_int:
+                    for c in range(3):
+                        oc = o0 if c == 0 else (o1 if c == 1 else o2)
+                        pyc = py0 if c == 0 else (py1 if c == 1 else py2)
+                        ilc = il00 if c == 0 else (il10 if c == 1 else il20)
+                        rr = r0_r if c == 0 else (r1_r if c == 1 else r2_r)
+                        for x in range(nx):
+                            b00 = b00_r[x]; b01 = b00 + ox; b10 = b00 + oy_ox; b11 = b10 + ox
+                            dx = dx_r[x]; dy = dy_r[x]; dz = dz_r[x]
+                            a0 = oc[b00] * outer_scale; b0 = oc[b01] * outer_scale
+                            c0 = oc[b10] * outer_scale; d0 = oc[b11] * outer_scale
+                            a = fma64(oc[b00 + 1] * outer_scale - a0, dx, a0)
+                            b = fma64(oc[b01 + 1] * outer_scale - b0, dx, b0)
+                            cc = fma64(oc[b10 + 1] * outer_scale - c0, dx, c0)
+                            d = fma64(oc[b11 + 1] * outer_scale - d0, dx, d0)
+                            lo, hi = fma64(b - a, dy, a), fma64(d - cc, dy, cc)
+                            dv = fma64(hi - lo, dz, lo)
+                            u = inner[c, z, y, x]
+                            if world_rounding:
+                                pc = pyc + ilc * x
+                                w = pc + u + dv - pc
+                            else:
+                                w = u + dv
+                            output[c, z, y, x] = w
+                            rr[x] = w
+                    for x in range(nx):
+                        packed_output[z, y, x, 0] = r0_r[x]
+                        packed_output[z, y, x, 1] = r1_r[x]
+                        packed_output[z, y, x, 2] = r2_r[x]
+                else:
+                    for x in range(nx):
+                        b00 = b00_r[x]
+                        if b00 >= 0:
+                            b01 = b00 + ox; b10 = b00 + oy_ox; b11 = b10 + ox
+                            dx = dx_r[x]; dy = dy_r[x]; dz = dz_r[x]
+                            for c in range(3):
+                                oc = o0 if c == 0 else (o1 if c == 1 else o2)
+                                a0 = oc[b00] * outer_scale; b0 = oc[b01] * outer_scale
+                                c0 = oc[b10] * outer_scale; d0 = oc[b11] * outer_scale
+                                a = fma64(oc[b00 + 1] * outer_scale - a0, dx, a0)
+                                b = fma64(oc[b01 + 1] * outer_scale - b0, dx, b0)
+                                cc = fma64(oc[b10 + 1] * outer_scale - c0, dx, c0)
+                                d = fma64(oc[b11 + 1] * outer_scale - d0, dx, d0)
+                                lo, hi = fma64(b - a, dy, a), fma64(d - cc, dy, cc)
+                                dv = fma64(hi - lo, dz, lo)
+                                u = inner[c, z, y, x]
+                                if world_rounding:
+                                    pc = (py0 + il00 * x) if c == 0 else ((py1 + il10 * x) if c == 1 else (py2 + il20 * x))
+                                    w = pc + u + dv - pc
+                                else:
+                                    w = u + dv
+                                output[c, z, y, x] = w
+                                packed_output[z, y, x, c] = w
+                        else:
+                            i0 = dx_r[x]; i1 = dy_r[x]; i2 = dz_r[x]
+                            if inside(i0, i1, i2, ox, oy, oz):
+                                d0, d1, d2 = _vector_scaled(outer, outer_scale, i0, i1, i2)
+                            else:
+                                d0, d1, d2 = 0.0, 0.0, 0.0
+                            if world_rounding:
+                                p0 = py0 + il00 * x; p1 = py1 + il10 * x; p2 = py2 + il20 * x
+                                w0 = p0 + inner[0, z, y, x] + d0 - p0
+                                w1 = p1 + inner[1, z, y, x] + d1 - p1
+                                w2 = p2 + inner[2, z, y, x] + d2 - p2
+                            else:
+                                w0 = inner[0, z, y, x] + d0
+                                w1 = inner[1, z, y, x] + d1
+                                w2 = inner[2, z, y, x] + d2
+                            output[0, z, y, x] = w0; output[1, z, y, x] = w1; output[2, z, y, x] = w2
+                            packed_output[z, y, x, 0] = w0; packed_output[z, y, x, 1] = w1; packed_output[z, y, x, 2] = w2
+    else:
+        for row in range(nz * ny):
+            z, y = row // ny, row % ny
+            py0 = io0 + il01 * y + il02 * z
+            py1 = io1 + il11 * y + il12 * z
+            py2 = io2 + il21 * y + il22 * z
+            for x in range(nx):
+                p0 = py0 + il00 * x; u0 = inner[0, z, y, x]
+                p1 = py1 + il10 * x; u1 = inner[1, z, y, x]
+                p2 = py2 + il20 * x; u2 = inner[2, z, y, x]
+                if world_rounding:
+                    l0 = p0 + u0 - oo0; l1 = p1 + u1 - oo1; l2 = p2 + u2 - oo2
+                else:
+                    l0 = di0 + il00 * x + il01 * y + il02 * z + u0
+                    l1 = di1 + il10 * x + il11 * y + il12 * z + u1
+                    l2 = di2 + il20 * x + il21 * y + il22 * z + u2
+                i0 = 0.0 + oi00 * l0 + oi01 * l1 + oi02 * l2
+                i1 = 0.0 + oi10 * l0 + oi11 * l1 + oi12 * l2
+                i2 = 0.0 + oi20 * l0 + oi21 * l1 + oi22 * l2
+                if 0.0 <= i0 < ox_m1 and 0.0 <= i1 < oy_m1 and 0.0 <= i2 < oz_m1:
+                    x0 = int(i0); y0 = int(i1); z0 = int(i2)
+                    b00 = np.int64(z0) * oy_ox + np.int64(y0) * ox + np.int64(x0)
+                    d0, d1, d2 = _scaled_trilin_interior64(o0, o1, o2, b00, oy_ox, ox, i0 - x0, i1 - y0, i2 - z0, outer_scale)
+                elif inside(i0, i1, i2, ox, oy, oz):
+                    d0, d1, d2 = _vector_scaled(outer, outer_scale, i0, i1, i2)
+                else:
+                    d0, d1, d2 = 0.0, 0.0, 0.0
+                if world_rounding:
+                    w0 = p0 + u0 + d0 - p0; w1 = p1 + u1 + d1 - p1; w2 = p2 + u2 + d2 - p2
+                else:
+                    w0 = u0 + d0; w1 = u1 + d1; w2 = u2 + d2
+                output[0, z, y, x] = w0; output[1, z, y, x] = w1; output[2, z, y, x] = w2
+                packed_output[z, y, x, 0] = w0; packed_output[z, y, x, 1] = w1; packed_output[z, y, x, 2] = w2
+    return output

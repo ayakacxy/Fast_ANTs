@@ -113,15 +113,32 @@ def syn_step32(fixed,moving,state,*,linear_transform=None,radius=2,gradient_step
         fmax=_maximum_control32(fs)
         ffactor=np.float32(target_step/fmax) if fmax>0 else np.float32(target_step)
         fscale={'maximum_spacing_scaled_norm':fmax,'scale':float(ffactor),'effective_target':target_step}
-        ft=scaled_compose_fields32(fs,ffactor,state.fixed_to_middle,_output=fm.update.data)
+        use_fast_pack=(total_variance==0 and private.inverse.packed is not None and private.inverse.packed.shape[3]==4)
+        ft=scaled_compose_fields32(fs,ffactor,state.fixed_to_middle,_output=fm.update.data,
+            _packed_output=private.inverse.packed if use_fast_pack else None)
         del fs
+        outputs=private.next_outputs()
+        if use_fast_pack:
+            fi=invert_field32(ft,state.fixed_inverse,_workspace=private.inverse,_output=outputs[0],
+                _evaluate_final_residual=False,_outer_already_packed=True,_return_packed_output=True)
+            private.inverse.packed,private.inverse.packed_cur=private.inverse.packed_cur,private.inverse.packed
+            ff=invert_field32(fi.field,ft,_workspace=private.inverse,_output=outputs[1],
+                _evaluate_final_residual=False,_outer_already_packed=True)
         ms=smooth_field32(mf.update,update_variance,_buffers=private.smoothing)
         mmax=_maximum_control32(ms)
         mfactor=np.float32(target_step/mmax) if mmax>0 else np.float32(target_step)
         mscale={'maximum_spacing_scaled_norm':mmax,'scale':float(mfactor),'effective_target':target_step}
-        mt=scaled_compose_fields32(ms,mfactor,state.moving_to_middle,_output=mf.update.data)
+        mt=scaled_compose_fields32(ms,mfactor,state.moving_to_middle,_output=mf.update.data,
+            _packed_output=private.inverse.packed if use_fast_pack else None)
         del ms
+        if use_fast_pack:
+            mi=invert_field32(mt,state.moving_inverse,_workspace=private.inverse,_output=outputs[2],
+                _evaluate_final_residual=False,_outer_already_packed=True,_return_packed_output=True)
+            private.inverse.packed,private.inverse.packed_cur=private.inverse.packed_cur,private.inverse.packed
+            mm=invert_field32(mi.field,mt,_workspace=private.inverse,_output=outputs[3],
+                _evaluate_final_residual=False,_outer_already_packed=True)
     else:
+        use_fast_pack=False
         fs,ms=smooth_field32(fm.update,update_variance),smooth_field32(mf.update,update_variance)
         fu,fscale=scale_update32(fs,gradient_step);mu,mscale=scale_update32(ms,gradient_step)
         ft=compose_fields32(fu,state.fixed_to_middle)
@@ -135,12 +152,13 @@ def syn_step32(fixed,moving,state,*,linear_transform=None,radius=2,gradient_step
         if private is None:del fs,ms,fu,mu
     # The zero-variance fields are already private outputs; another copy adds
     # no isolation. Public smooth_field32(variance=0) keeps its copy contract.
-    workspace=(InverseWorkspace32(state.grid.shape_zyx) if _inverse_workspace is None else _inverse_workspace) if private is None else private.inverse
-    outputs=[None]*4 if private is None else private.next_outputs()
-    fi=invert_field32(ft,state.fixed_inverse,_workspace=workspace,_output=outputs[0],_evaluate_final_residual=private is None)
-    ff=invert_field32(fi.field,ft,_workspace=workspace,_output=outputs[1],_evaluate_final_residual=private is None)
-    mi=invert_field32(mt,state.moving_inverse,_workspace=workspace,_output=outputs[2],_evaluate_final_residual=private is None)
-    mm=invert_field32(mi.field,mt,_workspace=workspace,_output=outputs[3],_evaluate_final_residual=private is None)
+    if not use_fast_pack:
+        workspace=(InverseWorkspace32(state.grid.shape_zyx) if _inverse_workspace is None else _inverse_workspace) if private is None else private.inverse
+        outputs=[None]*4 if private is None else outputs
+        fi=invert_field32(ft,state.fixed_inverse,_workspace=workspace,_output=outputs[0],_evaluate_final_residual=private is None)
+        ff=invert_field32(fi.field,ft,_workspace=workspace,_output=outputs[1],_evaluate_final_residual=private is None)
+        mi=invert_field32(mt,state.moving_inverse,_workspace=workspace,_output=outputs[2],_evaluate_final_residual=private is None)
+        mm=invert_field32(mi.field,mt,_workspace=workspace,_output=outputs[3],_evaluate_final_residual=private is None)
     next_state=SyNState(ff.field,fi.field,mm.field,mi.field)
     details={'forward_value':forward_value,'reverse_value':reverse_value,'fixed_scale':fscale,'moving_scale':mscale,
              'fixed_valid_centres':forward_count,'moving_valid_centres':reverse_count,

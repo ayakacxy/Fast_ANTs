@@ -42,19 +42,19 @@ Fast ANTs v0.4.0，Linux x86-64；双路 Xeon Gold 6230（40 物理核心 / 80 �
 
 ## macOS Metal 与 CPU，10 线程
 
-Fast ANTs v0.4.0，macOS 27.2.1 arm64；Apple M5（Mac17,3，10 核）。配准使用 10 线程；MLX 0.32.4、ANTs 2.6.5。
+Fast ANTs v0.6.0，macOS 27.3 arm64；Apple M5（Mac17,3，10 核）。配准使用 10 线程；MLX 0.32.4、ANTs 2.6.5。
 
 | 后端 | 完整流程耗时 / s | 相对 ANTs 加速比 |
 | --- | ---: | ---: |
-| Metal FP32 | **10.79** | **47.1×** |
-| CPU FP32 | **40.00** | **12.7×** |
-| CPU FP64 | **53.59** | **9.44×** |
+| Metal FP32 | **10.53** | **48.2×** |
+| CPU FP32 | **22.08** | **23.0×** |
+| CPU FP64 | **28.06** | **18.0×** |
 | ANTs FP32 | 507.48 | — |
 | ANTs FP64 | 505.85 | — |
 
 预热编译缓存与系统文件缓存后，在独立进程中顺序测得（Metal FP32 取两次运行中位数，CPU 为单次运行）。
 
-[v0.4.0 macOS 数据](../assets/benchmarks/v0.4.0-macos-cli-10t.json) · [macOS ANTs 基线](../assets/benchmarks/v0.1.0-native.json) · [macOS 质量结果](validation.md#macos-原始-mri-结果)
+[v0.6.0 macOS 数据](../assets/benchmarks/v0.6.0-macos-cli-10t.json) · [v0.4.0 macOS 数据](../assets/benchmarks/v0.4.0-macos-cli-10t.json) · [macOS ANTs 基线](../assets/benchmarks/v0.1.0-native.json) · [macOS 质量结果](validation.md#macos-原始-mri-结果)
 
 ## 配准参数
 

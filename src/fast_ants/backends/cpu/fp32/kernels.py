@@ -288,40 +288,272 @@ def compose32(outer,inner,index_linear,index_offset,outer_inverse):
     return compose_into32(outer,inner,index_linear,index_offset,outer_inverse,output)
 
 
-@njit(cache=True,fastmath=False,parallel=True)
+@njit(cache=True,fastmath=False,error_model='numpy',inline='always')
+def _scaled_trilin_interior32(o0,o1,o2,b00,oy_ox,ox,dx,dy,dz,scale):
+    b01=b00+ox
+    b10=b00+oy_ox
+    b11=b10+ox
+    v000=o0[b00]*scale;v001=o0[b00+1]*scale
+    v010=o0[b01]*scale;v011=o0[b01+1]*scale
+    v100=o0[b10]*scale;v101=o0[b10+1]*scale
+    v110=o0[b11]*scale;v111=o0[b11+1]*scale
+    a=v000+(v001-v000)*dx;b=v010+(v011-v010)*dx
+    lo=a+(b-a)*dy
+    l=v100+(v101-v100)*dx;h=v110+(v111-v110)*dx
+    hi=l+(h-l)*dy
+    r0=lo+(hi-lo)*dz
+
+    v000=o1[b00]*scale;v001=o1[b00+1]*scale
+    v010=o1[b01]*scale;v011=o1[b01+1]*scale
+    v100=o1[b10]*scale;v101=o1[b10+1]*scale
+    v110=o1[b11]*scale;v111=o1[b11+1]*scale
+    a=v000+(v001-v000)*dx;b=v010+(v011-v010)*dx
+    lo=a+(b-a)*dy
+    l=v100+(v101-v100)*dx;h=v110+(v111-v110)*dx
+    hi=l+(h-l)*dy
+    r1=lo+(hi-lo)*dz
+
+    v000=o2[b00]*scale;v001=o2[b00+1]*scale
+    v010=o2[b01]*scale;v011=o2[b01+1]*scale
+    v100=o2[b10]*scale;v101=o2[b10+1]*scale
+    v110=o2[b11]*scale;v111=o2[b11+1]*scale
+    a=v000+(v001-v000)*dx;b=v010+(v011-v010)*dx
+    lo=a+(b-a)*dy
+    l=v100+(v101-v100)*dx;h=v110+(v111-v110)*dx
+    hi=l+(h-l)*dy
+    r2=lo+(hi-lo)*dz
+    return r0,r1,r2
+
+
+@njit(cache=True,fastmath=False,error_model='numpy',inline='always')
+def _scaled_trilin_clamped32(outer,x0,x1,y0,y1,z0,z1,dx,dy,dz,scale):
+    o000=outer[0,z0,y0,x0]*scale;o001=outer[0,z0,y0,x1]*scale
+    o010=outer[0,z0,y1,x0]*scale;o011=outer[0,z0,y1,x1]*scale
+    o100=outer[0,z1,y0,x0]*scale;o101=outer[0,z1,y0,x1]*scale
+    o110=outer[0,z1,y1,x0]*scale;o111=outer[0,z1,y1,x1]*scale
+    a=o000+(o001-o000)*dx;b=o010+(o011-o010)*dx
+    lo=a+(b-a)*dy
+    l=o100+(o101-o100)*dx;h=o110+(o111-o110)*dx
+    hi=l+(h-l)*dy
+    r0=lo+(hi-lo)*dz
+
+    o000=outer[1,z0,y0,x0]*scale;o001=outer[1,z0,y0,x1]*scale
+    o010=outer[1,z0,y1,x0]*scale;o011=outer[1,z0,y1,x1]*scale
+    o100=outer[1,z1,y0,x0]*scale;o101=outer[1,z1,y0,x1]*scale
+    o110=outer[1,z1,y1,x0]*scale;o111=outer[1,z1,y1,x1]*scale
+    a=o000+(o001-o000)*dx;b=o010+(o011-o010)*dx
+    lo=a+(b-a)*dy
+    l=o100+(o101-o100)*dx;h=o110+(o111-o110)*dx
+    hi=l+(h-l)*dy
+    r1=lo+(hi-lo)*dz
+
+    o000=outer[2,z0,y0,x0]*scale;o001=outer[2,z0,y0,x1]*scale
+    o010=outer[2,z0,y1,x0]*scale;o011=outer[2,z0,y1,x1]*scale
+    o100=outer[2,z1,y0,x0]*scale;o101=outer[2,z1,y0,x1]*scale
+    o110=outer[2,z1,y1,x0]*scale;o111=outer[2,z1,y1,x1]*scale
+    a=o000+(o001-o000)*dx;b=o010+(o011-o010)*dx
+    lo=a+(b-a)*dy
+    l=o100+(o101-o100)*dx;h=o110+(o111-o110)*dx
+    hi=l+(h-l)*dy
+    r2=lo+(hi-lo)*dz
+    return r0,r1,r2
+
+
+@njit(cache=True,fastmath=False,error_model='numpy',parallel=True)
 def scaled_compose_into32(outer,outer_scale,inner,index_linear,index_offset,outer_inverse,output):
     """Compose ``(outer_scale * outer) o inner`` without scaling outer into DRAM."""
     _,nz,ny,nx=inner.shape
     _,oz,oy,ox=outer.shape
-    for task in prange(nz*ny):
-        row=np.int64(task)
-        z,y=row//ny,row%ny
-        for x in range(nx):
-            d0,d1,d2=inner[0,z,y,x],inner[1,z,y,x],inner[2,z,y,x]
-            px=_compose_index32(0,x,y,z,d0,d1,d2,index_linear,index_offset,outer_inverse)
-            py=_compose_index32(1,x,y,z,d0,d1,d2,index_linear,index_offset,outer_inverse)
-            pz=_compose_index32(2,x,y,z,d0,d1,d2,index_linear,index_offset,outer_inverse)
-            if inside32(px,py,pz,ox,oy,oz):
-                px=min(max(px,ZERO),np.float32(ox-1))
-                py=min(max(py,ZERO),np.float32(oy-1))
-                pz=min(max(pz,ZERO),np.float32(oz-1))
-                x0,y0,z0=int(np.floor(px)),int(np.floor(py)),int(np.floor(pz))
-                x1,y1,z1=min(x0+1,ox-1),min(y0+1,oy-1),min(z0+1,oz-1)
-                dx,dy,dz=px-np.float32(x0),py-np.float32(y0),pz-np.float32(z0)
+    if nz==0 or ny==0 or nx==0:
+        return output
+    o0=outer[0].reshape(-1);o1=outer[1].reshape(-1);o2=outer[2].reshape(-1)
+    oy_ox=np.int64(oy)*np.int64(ox)
+    ox_m1=np.float32(ox-1);oy_m1=np.float32(oy-1);oz_m1=np.float32(oz-1)
+    il00,il01,il02=index_linear[0,0],index_linear[0,1],index_linear[0,2]
+    il10,il11,il12=index_linear[1,0],index_linear[1,1],index_linear[1,2]
+    il20,il21,il22=index_linear[2,0],index_linear[2,1],index_linear[2,2]
+    io0,io1,io2=index_offset[0],index_offset[1],index_offset[2]
+    oi00,oi01,oi02=outer_inverse[0,0],outer_inverse[0,1],outer_inverse[0,2]
+    oi10,oi11,oi12=outer_inverse[1,0],outer_inverse[1,1],outer_inverse[1,2]
+    oi20,oi21,oi22=outer_inverse[2,0],outer_inverse[2,1],outer_inverse[2,2]
+    is_id=(ox==nx and oy==ny and oz==nz and
+           il00==ONE and il11==ONE and il22==ONE and
+           il01==ZERO and il02==ZERO and il10==ZERO and il12==ZERO and il20==ZERO and il21==ZERO and
+           io0==ZERO and io1==ZERO and io2==ZERO)
+    for task in prange(nz):
+        z=np.int64(task)
+        fz=np.float32(z)
+        b00_r=np.empty(nx,np.int64)
+        dx_r=np.empty(nx,np.float32);dy_r=np.empty(nx,np.float32);dz_r=np.empty(nx,np.float32)
+        for y in range(ny):
+            fy=np.float32(y)
+            all_int=True
+            for x in range(nx):
+                fx=np.float32(x)
+                d0,d1,d2=inner[0,z,y,x],inner[1,z,y,x],inner[2,z,y,x]
+                if is_id:
+                    px=((fx+oi00*d0)+oi01*d1)+oi02*d2
+                    py=((fy+oi10*d0)+oi11*d1)+oi12*d2
+                    pz=((fz+oi20*d0)+oi21*d1)+oi22*d2
+                else:
+                    px=((((io0+il00*fx)+il01*fy)+il02*fz)+oi00*d0)+oi01*d1+oi02*d2
+                    py=((((io1+il10*fx)+il11*fy)+il12*fz)+oi10*d0)+oi11*d1+oi12*d2
+                    pz=((((io2+il20*fx)+il21*fy)+il22*fz)+oi20*d0)+oi21*d1+oi22*d2
+                if ZERO<=px<ox_m1 and ZERO<=py<oy_m1 and ZERO<=pz<oz_m1:
+                    x0=int(px);y0=int(py);z0=int(pz)
+                    b00_r[x]=np.int64(z0)*oy_ox+np.int64(y0)*ox+np.int64(x0)
+                    dx_r[x]=px-np.float32(x0);dy_r[x]=py-np.float32(y0);dz_r[x]=pz-np.float32(z0)
+                else:
+                    all_int=False
+                    b00_r[x]=-1
+                    dx_r[x]=px;dy_r[x]=py;dz_r[x]=pz
+            if all_int:
                 for c in range(3):
-                    o000=outer[c,z0,y0,x0]*outer_scale;o001=outer[c,z0,y0,x1]*outer_scale
-                    o010=outer[c,z0,y1,x0]*outer_scale;o011=outer[c,z0,y1,x1]*outer_scale
-                    o100=outer[c,z1,y0,x0]*outer_scale;o101=outer[c,z1,y0,x1]*outer_scale
-                    o110=outer[c,z1,y1,x0]*outer_scale;o111=outer[c,z1,y1,x1]*outer_scale
-                    a=o000+(o001-o000)*dx
-                    b=o010+(o011-o010)*dx
-                    low=o100+(o101-o100)*dx
-                    high=o110+(o111-o110)*dx
-                    lo,hi=a+(b-a)*dy,low+(high-low)*dy
-                    value=lo+(hi-lo)*dz
-                    output[c,z,y,x]=inner[c,z,y,x]+value
+                    oc=o0 if c==0 else (o1 if c==1 else o2)
+                    for x in range(nx):
+                        b00=b00_r[x];b01=b00+ox;b10=b00+oy_ox;b11=b10+ox
+                        dx=dx_r[x];dy=dy_r[x];dz=dz_r[x]
+                        v000=oc[b00]*outer_scale;v001=oc[b00+1]*outer_scale
+                        v010=oc[b01]*outer_scale;v011=oc[b01+1]*outer_scale
+                        v100=oc[b10]*outer_scale;v101=oc[b10+1]*outer_scale
+                        v110=oc[b11]*outer_scale;v111=oc[b11+1]*outer_scale
+                        a=v000+(v001-v000)*dx;b=v010+(v011-v010)*dx;lo=a+(b-a)*dy
+                        l=v100+(v101-v100)*dx;h=v110+(v111-v110)*dx;hi=l+(h-l)*dy
+                        output[c,z,y,x]=inner[c,z,y,x]+(lo+(hi-lo)*dz)
             else:
-                for c in range(3):output[c,z,y,x]=inner[c,z,y,x]+ZERO
+                for x in range(nx):
+                    b00=b00_r[x]
+                    if b00>=0:
+                        b01=b00+ox;b10=b00+oy_ox;b11=b10+ox
+                        dx=dx_r[x];dy=dy_r[x];dz=dz_r[x]
+                        for c in range(3):
+                            oc=o0 if c==0 else (o1 if c==1 else o2)
+                            v000=oc[b00]*outer_scale;v001=oc[b00+1]*outer_scale
+                            v010=oc[b01]*outer_scale;v011=oc[b01+1]*outer_scale
+                            v100=oc[b10]*outer_scale;v101=oc[b10+1]*outer_scale
+                            v110=oc[b11]*outer_scale;v111=oc[b11+1]*outer_scale
+                            a=v000+(v001-v000)*dx;b=v010+(v011-v010)*dx;lo=a+(b-a)*dy
+                            l=v100+(v101-v100)*dx;h=v110+(v111-v110)*dx;hi=l+(h-l)*dy
+                            output[c,z,y,x]=inner[c,z,y,x]+(lo+(hi-lo)*dz)
+                    else:
+                        px=dx_r[x];py=dy_r[x];pz=dz_r[x]
+                        if inside32(px,py,pz,ox,oy,oz):
+                            cpx=min(max(px,ZERO),ox_m1);cpy=min(max(py,ZERO),oy_m1);cpz=min(max(pz,ZERO),oz_m1)
+                            x0,y0,z0=int(np.floor(cpx)),int(np.floor(cpy)),int(np.floor(cpz))
+                            x1,y1,z1=min(x0+1,ox-1),min(y0+1,oy-1),min(z0+1,oz-1)
+                            dx,dy,dz=cpx-np.float32(x0),cpy-np.float32(y0),cpz-np.float32(z0)
+                            r0,r1,r2=_scaled_trilin_clamped32(outer,x0,x1,y0,y1,z0,z1,dx,dy,dz,outer_scale)
+                            output[0,z,y,x]=inner[0,z,y,x]+r0
+                            output[1,z,y,x]=inner[1,z,y,x]+r1
+                            output[2,z,y,x]=inner[2,z,y,x]+r2
+                        else:
+                            output[0,z,y,x]=inner[0,z,y,x]+ZERO
+                            output[1,z,y,x]=inner[1,z,y,x]+ZERO
+                            output[2,z,y,x]=inner[2,z,y,x]+ZERO
+    return output
+
+
+@njit(cache=True,fastmath=False,error_model='numpy',parallel=True)
+def scaled_compose_into32_packed4(outer,outer_scale,inner,index_linear,index_offset,outer_inverse,output,packed4):
+    """Compose ``(outer_scale * outer) o inner`` and emit aligned packed4 output."""
+    _,nz,ny,nx=inner.shape
+    _,oz,oy,ox=outer.shape
+    if nz==0 or ny==0 or nx==0:
+        return output
+    o0=outer[0].reshape(-1);o1=outer[1].reshape(-1);o2=outer[2].reshape(-1)
+    oy_ox=np.int64(oy)*np.int64(ox)
+    ox_m1=np.float32(ox-1);oy_m1=np.float32(oy-1);oz_m1=np.float32(oz-1)
+    il00,il01,il02=index_linear[0,0],index_linear[0,1],index_linear[0,2]
+    il10,il11,il12=index_linear[1,0],index_linear[1,1],index_linear[1,2]
+    il20,il21,il22=index_linear[2,0],index_linear[2,1],index_linear[2,2]
+    io0,io1,io2=index_offset[0],index_offset[1],index_offset[2]
+    oi00,oi01,oi02=outer_inverse[0,0],outer_inverse[0,1],outer_inverse[0,2]
+    oi10,oi11,oi12=outer_inverse[1,0],outer_inverse[1,1],outer_inverse[1,2]
+    oi20,oi21,oi22=outer_inverse[2,0],outer_inverse[2,1],outer_inverse[2,2]
+    is_id=(ox==nx and oy==ny and oz==nz and
+           il00==ONE and il11==ONE and il22==ONE and
+           il01==ZERO and il02==ZERO and il10==ZERO and il12==ZERO and il20==ZERO and il21==ZERO and
+           io0==ZERO and io1==ZERO and io2==ZERO)
+    for task in prange(nz):
+        z=np.int64(task)
+        fz=np.float32(z)
+        b00_r=np.empty(nx,np.int64)
+        dx_r=np.empty(nx,np.float32);dy_r=np.empty(nx,np.float32);dz_r=np.empty(nx,np.float32)
+        r0_r=np.empty(nx,np.float32);r1_r=np.empty(nx,np.float32);r2_r=np.empty(nx,np.float32)
+        for y in range(ny):
+            fy=np.float32(y)
+            all_int=True
+            for x in range(nx):
+                fx=np.float32(x)
+                d0,d1,d2=inner[0,z,y,x],inner[1,z,y,x],inner[2,z,y,x]
+                if is_id:
+                    px=((fx+oi00*d0)+oi01*d1)+oi02*d2
+                    py=((fy+oi10*d0)+oi11*d1)+oi12*d2
+                    pz=((fz+oi20*d0)+oi21*d1)+oi22*d2
+                else:
+                    px=((((io0+il00*fx)+il01*fy)+il02*fz)+oi00*d0)+oi01*d1+oi02*d2
+                    py=((((io1+il10*fx)+il11*fy)+il12*fz)+oi10*d0)+oi11*d1+oi12*d2
+                    pz=((((io2+il20*fx)+il21*fy)+il22*fz)+oi20*d0)+oi21*d1+oi22*d2
+                if ZERO<=px<ox_m1 and ZERO<=py<oy_m1 and ZERO<=pz<oz_m1:
+                    x0=int(px);y0=int(py);z0=int(pz)
+                    b00_r[x]=np.int64(z0)*oy_ox+np.int64(y0)*ox+np.int64(x0)
+                    dx_r[x]=px-np.float32(x0);dy_r[x]=py-np.float32(y0);dz_r[x]=pz-np.float32(z0)
+                else:
+                    all_int=False
+                    b00_r[x]=-1
+                    dx_r[x]=px;dy_r[x]=py;dz_r[x]=pz
+            if all_int:
+                for c in range(3):
+                    oc=o0 if c==0 else (o1 if c==1 else o2)
+                    rr=r0_r if c==0 else (r1_r if c==1 else r2_r)
+                    for x in range(nx):
+                        b00=b00_r[x];b01=b00+ox;b10=b00+oy_ox;b11=b10+ox
+                        dx=dx_r[x];dy=dy_r[x];dz=dz_r[x]
+                        v000=oc[b00]*outer_scale;v001=oc[b00+1]*outer_scale
+                        v010=oc[b01]*outer_scale;v011=oc[b01+1]*outer_scale
+                        v100=oc[b10]*outer_scale;v101=oc[b10+1]*outer_scale
+                        v110=oc[b11]*outer_scale;v111=oc[b11+1]*outer_scale
+                        a=v000+(v001-v000)*dx;b=v010+(v011-v010)*dx;lo=a+(b-a)*dy
+                        l=v100+(v101-v100)*dx;h=v110+(v111-v110)*dx;hi=l+(h-l)*dy
+                        w=inner[c,z,y,x]+(lo+(hi-lo)*dz)
+                        output[c,z,y,x]=w
+                        rr[x]=w
+                for x in range(nx):
+                    packed4[z,y,x,0]=r0_r[x]
+                    packed4[z,y,x,1]=r1_r[x]
+                    packed4[z,y,x,2]=r2_r[x]
+                    packed4[z,y,x,3]=ZERO
+            else:
+                for x in range(nx):
+                    b00=b00_r[x]
+                    if b00>=0:
+                        b01=b00+ox;b10=b00+oy_ox;b11=b10+ox
+                        dx=dx_r[x];dy=dy_r[x];dz=dz_r[x]
+                        for c in range(3):
+                            oc=o0 if c==0 else (o1 if c==1 else o2)
+                            v000=oc[b00]*outer_scale;v001=oc[b00+1]*outer_scale
+                            v010=oc[b01]*outer_scale;v011=oc[b01+1]*outer_scale
+                            v100=oc[b10]*outer_scale;v101=oc[b10+1]*outer_scale
+                            v110=oc[b11]*outer_scale;v111=oc[b11+1]*outer_scale
+                            a=v000+(v001-v000)*dx;b=v010+(v011-v010)*dx;lo=a+(b-a)*dy
+                            l=v100+(v101-v100)*dx;h=v110+(v111-v110)*dx;hi=l+(h-l)*dy
+                            w=inner[c,z,y,x]+(lo+(hi-lo)*dz)
+                            output[c,z,y,x]=w
+                            packed4[z,y,x,c]=w
+                        packed4[z,y,x,3]=ZERO
+                    else:
+                        px=dx_r[x];py=dy_r[x];pz=dz_r[x]
+                        if inside32(px,py,pz,ox,oy,oz):
+                            cpx=min(max(px,ZERO),ox_m1);cpy=min(max(py,ZERO),oy_m1);cpz=min(max(pz,ZERO),oz_m1)
+                            x0,y0,z0=int(np.floor(cpx)),int(np.floor(cpy)),int(np.floor(cpz))
+                            x1,y1,z1=min(x0+1,ox-1),min(y0+1,oy-1),min(z0+1,oz-1)
+                            dx,dy,dz=cpx-np.float32(x0),cpy-np.float32(y0),cpz-np.float32(z0)
+                            r0,r1,r2=_scaled_trilin_clamped32(outer,x0,x1,y0,y1,z0,z1,dx,dy,dz,outer_scale)
+                            w0=inner[0,z,y,x]+r0;w1=inner[1,z,y,x]+r1;w2=inner[2,z,y,x]+r2
+                        else:
+                            w0=inner[0,z,y,x]+ZERO;w1=inner[1,z,y,x]+ZERO;w2=inner[2,z,y,x]+ZERO
+                        output[0,z,y,x]=w0;output[1,z,y,x]=w1;output[2,z,y,x]=w2
+                        packed4[z,y,x,0]=w0;packed4[z,y,x,1]=w1;packed4[z,y,x,2]=w2;packed4[z,y,x,3]=ZERO
     return output
 
 

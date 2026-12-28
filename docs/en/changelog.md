@@ -2,6 +2,23 @@
 
 [English](changelog.md) · [简体中文](../zh-CN/changelog.md)
 
+## 0.6.0
+
+Deep Numba CPU kernel optimizations across both `cpu_fp32` and `cpu_fp64` backends, nearly doubling full-pipeline CPU registration speed while preserving registration accuracy, deformation regularity, and cross-thread determinism.
+
+### Benchmark highlights (macOS Apple M5, 10 threads, 256×256×150 MRI, `brain-syn` preset)
+
+- **CPU FP32**: **22.08 s** (23.0× vs official ANTs FP32; -44.8% vs v0.4.0's 40.00 s), foreground NCC 0.6644, mean landmark error 1.436 mm, minimum Jacobian 0.1614, zero nonpositive voxels, inverse-consistency RMS 0.0237 mm.
+- **CPU FP64**: **28.06 s** (18.0× vs official ANTs FP64; -47.6% vs v0.4.0's 53.59 s), foreground NCC 0.6644, mean landmark error 1.434 mm, minimum Jacobian 0.1618, zero nonpositive voxels, inverse-consistency RMS 0.0235 mm.
+- **Metal FP32**: **10.53 s** (48.2× vs official ANTs FP32; unchanged GPU path re-verified on v0.6.0).
+
+### CPU backend improvements (`cpu_fp32` and `cpu_fp64`)
+
+- **Linear Mattes MI**: fused 3D row-strided coordinate stepping, branchless interior trilinear interpolation, and SIMD Parzen histogram/derivative accumulation (including new FP64 LLVM vector intrinsics in `parzen64.py`), with worker-private histogram buffers and fixed-order tree reductions.
+- **SyN field inversion**: 16-byte-aligned packed-4 (`(*shape, 4)`) vector layout with 4-wide trilinear intrinsics for FP32 and packed-3 (`(*shape, 3)`) layout for FP64, zero-initial shortcuts, fused update-plus-next-residual passes, boundary peeling, and packed-output reuse across `syn_step` to eliminate intermediate repacking.
+- **Field and image Gaussian smoothing**: two-pass fused X+Y and L1-staged Z-strip (`by=4`) field smoothing using 16-wide (`4×v4f32`) Kahan intrinsics on FP32 and 8-wide (`4×v2f64`) symmetric intrinsics on FP64; cache-blocked 3D recursive image smoothing in place of transpose-and-reshape passes.
+- **Separable local CC and scaled composition**: vectorized separable Y/Z window merges with near-integer-snapped antisymmetric oblique gradient stencils and low-halo `(z, y)` strip partitioning; per-channel row-buffered `scaled_compose` to eliminate multi-plane cache contention; blocked/row-streamed image warping.
+
 ## 0.5.0
 
 Reorganized the CUDA and Metal GPU backend codebase by separating all inline GPU kernel source strings from Python modules into standalone `.cuh` and `.metal` files under each backend submodule, improving readability, maintenance, and extensibility while preserving all v0.4.0 registration algorithms, CLI/API behavior, and performance.

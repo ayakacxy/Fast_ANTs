@@ -46,12 +46,12 @@ Per-run metrics and provenance: [Linux data](../assets/benchmarks/v0.4.0-linux-c
 
 ## Native macOS MRI results
 
-[10-thread macOS benchmark](performance.md#macos-metal-and-cpu-10-threads) (Metal FP32: median of two runs; CPU: single runs):
+[10-thread macOS benchmark](performance.md#macos-metal-and-cpu-10-threads) (v0.6.0; Metal FP32: median of two runs; CPU: single runs):
 
 | Engine | Foreground NCC | Mean landmark error / mm | Minimum forward or inverse Jacobian | Maximum inverse-consistency RMS / mm |
 | --- | ---: | ---: | ---: | ---: |
 | Metal FP32 | 0.662933 | 1.4250 | 0.163746 | 0.023104 |
-| CPU FP32 | 0.664234 | 1.4413 | 0.161197 | 0.024233 |
+| CPU FP32 | 0.664405 | 1.4365 | 0.161357 | 0.023664 |
 | CPU FP64 | 0.664417 | 1.4345 | 0.161804 | 0.023478 |
 | ANTs FP32 | 0.664369 | 1.4315 | 0.160959 | 0.023638 |
 | ANTs FP64 | 0.664417 | 1.4345 | 0.161804 | 0.023478 |
@@ -63,7 +63,7 @@ For Metal, landmark RMS and maximum errors are 1.8631 and 3.3924 mm (ANTs FP32: 
 | Forward after inverse | 0.023104 | 0.023638 | 0.083687 | 0.085717 | 0.400917 | 0.409191 |
 | Inverse after forward | 0.021096 | 0.021935 | 0.078380 | 0.081582 | 0.472514 | 0.489421 |
 
-Per-point errors and provenance: [macOS data](../assets/benchmarks/v0.4.0-macos-cli-10t.json) · [macOS ANTs baseline](../assets/benchmarks/v0.1.0-native.json).
+Per-point errors and provenance: [v0.6.0 macOS data](../assets/benchmarks/v0.6.0-macos-cli-10t.json) · [v0.4.0 macOS data](../assets/benchmarks/v0.4.0-macos-cli-10t.json) · [macOS ANTs baseline](../assets/benchmarks/v0.1.0-native.json).
 
 ## Test groups
 

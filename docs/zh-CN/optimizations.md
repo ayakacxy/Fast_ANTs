@@ -26,20 +26,21 @@ Numba 将体素和样本循环编译为本地代码，独立行、切片、样�
 
 不同算子的并行单位不同：图像采样按样本划分，场运算按行或切片划分，递归滤波按线划分，同时保持每条线内部的递推顺序。
 
-CPU FP32 的部分度量计算使用四路 LLVM 向量，在 Apple Silicon 上编译为 `fmla.4s`、`fsub.4s`、`fdiv.4s` 等 128 位 NEON 指令。线程负责独立分块，向量通道处理块内相互独立的数据。
+CPU FP32 与 FP64 的核心算子使用显式 LLVM 向量原语（在 Apple Silicon NEON 与 x86 SIMD 上映射为 128 位 `v4f32` 和 `v2f64` 指令）。线程负责独立分块、切片或条带，向量通道处理块内相互独立的分箱、参数通道、位移分量或相邻 x 体素。
 
-在 x86 平台上，LLVM 会面向主机指令集生成代码（如 Xeon Gold 6230 上的 AVX2 与 AVX-512）。显式四路 FP32 算子在各架构上均以 128 位宽度运行。
+在 x86 平台上，LLVM 会面向主机指令集生成代码（如 Xeon Gold 6230 上的 AVX2 与 AVX-512）。显式 128 位向量原语在各 CPU 架构上保持一致的舍入行为。
 
-| 运算 | 四个向量通道 |
+| 运算 | 向量通道 |
 | --- | --- |
 | 稠密整数采样映射 | 四个相邻样本，各自保留整数单元与 FP32 偏移 |
-| 三次 Parzen 累加 | 四个相邻移动图像分箱，各自维护补偿求和 |
-| 导数 PDF 累加 | 四个连续的变换参数通道 |
-| 无掩膜 CC 统计 | 四个相邻 x 平面，各自保留原有 yz 累加顺序 |
+| 三次 Parzen 累加 | 四个相邻移动图像分箱（FP32 `v4f32` 或 FP64 `2×v2f64`），各自维护独立求和 |
+| 导数 PDF 累加 | 连续变换参数通道（FP32 四路或 FP64 二路） |
+| 位移场高斯卷积 | 16 个相邻 x 体素（FP32 `4×v4f32` Kahan）或 8 个相邻 x 体素（FP64 `4×v2f64` 对称折叠） |
+| 紧致 4 通道场插值 | 单个 `v4f32` 寄存器并行处理全部 3 个位移分量与对齐填充 |
 
-直方图向量通道不跨样本求和，各分箱与参数通道严格保持标准 IEEE 浮点舍入及标量累加顺序，不足四个元素的尾部由标量循环处理。
+直方图向量通道不跨样本求和，各分箱与参数通道严格保持标准 IEEE 浮点舍入及标量累加顺序，不足向量宽度的尾部由标量循环处理。
 
-源码：[共享几何](../../src/fast_ants/backends/cpu/common/geometry.py)、[FP64 滤波内核](../../src/fast_ants/backends/cpu/fp64/filter_kernels.py)、[FP32 稠密内核](../../src/fast_ants/backends/cpu/fp32/dense_kernels.py)、[FP32 Parzen SIMD](../../src/fast_ants/backends/cpu/fp32/metrics/parzen.py)、[四样本映射](../../src/fast_ants/backends/cpu/fp32/metrics/coordinates.py)。
+源码：[共享几何](../../src/fast_ants/backends/cpu/common/geometry.py)、[FP64 滤波内核](../../src/fast_ants/backends/cpu/fp64/filter_kernels.py)、[FP64 Parzen SIMD](../../src/fast_ants/backends/cpu/fp64/metrics/parzen64.py)、[FP32 稠密内核](../../src/fast_ants/backends/cpu/fp32/dense_kernels.py)、[FP32 Parzen SIMD](../../src/fast_ants/backends/cpu/fp32/metrics/parzen.py)、[四样本映射](../../src/fast_ants/backends/cpu/fp32/metrics/coordinates.py)。
 
 ## 2. Mattes MI：分离度量值计算与导数计算
 
@@ -168,7 +169,7 @@ flowchart TD
 
 每个活跃行保留最多 $W=\min(n_x,2r_x+1)$ 个统计，每个统计包含 7 个 FP32 数值和一个整数计数。当前平面按顺序用 Chan 公式合并，并不通过从平方和中直接减去移出平面的原始方差来更新。
 
-连续且无掩膜的图像沿 $z$ 切片与 $y$ 条带二维划分任务走专用可分离路径：将平面有效计数与合并系数提到外层复用，内部体素省去边界检查，FP32 行内采用四路 Kahan 求和，并按固定行序归约结果，从而避免分配全图统计数组，同时保证在不同线程数下结果完全一致。两个更新方向共享同一份统计量，且仅直接计算所需的中心体素梯度。
+连续且无掩膜的图像沿 $z$ 切片与 $y$ 条带二维划分任务（大体积下采用 `strip_ny = 64` 以控制 Z 轴边界重算开销）走专用可分离路径：将平面有效计数与合并系数提到外层复用，通过 `uint64` 索引使 X、Y、Z 三趟统计合并保持自动向量化；斜交网格内部梯度使用紧致反对称差分模板（在取整前吸附矩阵求逆产生的近整数微小噪声）；按固定行序归约得分，在避免分配全图统计数组的同时确保不同线程数下结果完全一致。两个更新方向共享同一份统计量，且仅直接计算所需的中心体素梯度。
 
 ### Metal 窗口与分块
 
@@ -178,13 +179,13 @@ flowchart TD
 
 ## 6. 场滤波、复合与求逆
 
-位移场卷积沿 `[3,z,y,x]` 原生布局直接调整跨轴步长顺序访问，省去临时线数组的重排开销；Metal 端的最后一趟卷积同时完成边界清零与小方差混合。
+CPU 位移场高斯平滑采用两趟实现：第一趟按切片融合 X+Y 卷积并使用驻留于 L1 的 Y 轴环形缓冲；第二趟按 4 行 Y 条带划分任务并将活跃 Z 切片暂存于 L1 环形缓冲（`ring_z`）中完成 Z 轴卷积、边界清零与小方差混合，避免 2 次幂切片步长造成的 L1 缓存组冲突。其中 FP32 使用保持严格累加顺序的 16 宽（`4×v4f32`）Kahan 向量原语，FP64 使用 8 宽（`4×v2f64`）对称折叠原语。图像递归高斯滤波直接在三维体积上按 Y/Z 分块遍历，省去全图转置与重排。Metal 端则沿 `[3,z,y,x]` 原生布局流式访问，并在最后一趟融合边界清零与小方差混合。
 
-获取全场范数后，Metal SyN 在同一次插值写入中完成更新缩放与复合，无须额外分配缩放更新场。
+获取全场范数后，CPU 与 Metal 端 SyN 均在同一次插值写入中完成更新缩放与位移场复合（`scaled_compose`），无需额外分配缩放更新场。CPU 端按行缓存内部体素基址与小数权重后，按通道 `c = 0, 1, 2` 顺序插值以降低多平面并发访存引起的缓存争抢；在 `syn_step` 内部还会同步写出紧致布局供后续逆场求解直接复用。
 
-同网格逆残差直接在局部体素索引和物理位移分量上运算，通过代数消去公共网格映射，既减少坐标往返转换，也保留了大坐标原点附近的亚体素精度。残差插值、误差范数和有限值检查在同一趟遍历中协同完成。
+同网格逆残差直接在局部体素索引和物理位移分量上运算，通过代数消去公共网格映射，既减少坐标往返转换，也保留了大坐标原点附近的亚体素精度。CPU 端在 FP32 下采用 16 字节对齐的 `(*shape, 4)` 紧致场布局配合 `v4f32` 三线性插值原语，在 FP64 下采用 `(*shape, 3)` 紧致场布局；求解器融合“当前轮逆场更新 + 下一轮残差评估”、对零初值跳过冗余复合、剥离边界行，并在单步 SyN 的四次求逆之间复用紧致缓冲。
 
-源码：[FP64 局部残差](../../src/fast_ants/backends/cpu/fp64/local_fields.py)、[FP32 逆场工作区](../../src/fast_ants/backends/cpu/fp32/inverse.py)、[Metal 场滤波](../../src/fast_ants/backends/metal/filtering.py)、[缩放与复合](../../src/fast_ants/backends/metal/fields/composition.py)。
+源码：[FP64 局部残差](../../src/fast_ants/backends/cpu/fp64/local_fields.py)、[FP64 位移场内核](../../src/fast_ants/backends/cpu/fp64/field_kernels.py)、[FP64 滤波内核](../../src/fast_ants/backends/cpu/fp64/filter_kernels.py)、[FP32 逆场工作区](../../src/fast_ants/backends/cpu/fp32/inverse.py)、[FP32 稠密内核](../../src/fast_ants/backends/cpu/fp32/dense_kernels.py)、[Metal 场滤波](../../src/fast_ants/backends/metal/filtering.py)、[缩放与复合](../../src/fast_ants/backends/metal/fields/composition.py)。
 
 ## 7. 工作区与图像预处理
 

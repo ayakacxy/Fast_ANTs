@@ -12,6 +12,7 @@ from numba import get_num_threads, njit, prange
 
 from fast_ants.backends.cpu.fp64.sampling_kernels import inside
 from fast_ants.backends.cpu.fp64.sampling_kernels import linear_value
+from fast_ants.core.arithmetic64 import fma64
 
 
 @njit(cache=True, fastmath=False, inline="always")
@@ -219,12 +220,104 @@ def _field_matches_output_grid(grid, parameters):
             np.array_equal(field_origin, grid.origin))
 
 
+@njit(cache=True, fastmath=False, error_model="numpy", parallel=True)
+def _pull_direct_linear64_bricks(data, output, matrix, inverse, origin, field,
+                                 linear, center, translation, mode, default, finite):
+    oz, oy, ox = output.shape
+    nz, ny, nx = data.shape
+    ny_nx = np.int64(ny) * np.int64(nx)
+    flat = data.reshape(-1)
+    nx_m1 = float(nx - 1); ny_m1 = float(ny - 1); nz_m1 = float(nz - 1)
+    m00, m01, m02, m03 = matrix[0, 0], matrix[0, 1], matrix[0, 2], matrix[0, 3]
+    m10, m11, m12, m13 = matrix[1, 0], matrix[1, 1], matrix[1, 2], matrix[1, 3]
+    m20, m21, m22, m23 = matrix[2, 0], matrix[2, 1], matrix[2, 2], matrix[2, 3]
+    iv00, iv01, iv02 = inverse[0, 0], inverse[0, 1], inverse[0, 2]
+    iv10, iv11, iv12 = inverse[1, 0], inverse[1, 1], inverse[1, 2]
+    iv20, iv21, iv22 = inverse[2, 0], inverse[2, 1], inverse[2, 2]
+    ox0, oy0, oz0 = origin[0], origin[1], origin[2]
+    has_aff = (mode == 3)
+    if has_aff:
+        l00, l01, l02 = linear[0, 0], linear[0, 1], linear[0, 2]
+        l10, l11, l12 = linear[1, 0], linear[1, 1], linear[1, 2]
+        l20, l21, l22 = linear[2, 0], linear[2, 1], linear[2, 2]
+        cx, cy, cz = center[0], center[1], center[2]
+        ct0 = cx + translation[0]; ct1 = cy + translation[1]; ct2 = cz + translation[2]
+    else:
+        l00 = l01 = l02 = l10 = l11 = l12 = l20 = l21 = l22 = 0.0
+        cx = cy = cz = ct0 = ct1 = ct2 = 0.0
+    bz = 8; by = 16; bx = 32
+    nbz = (oz + bz - 1) // bz; nby = (oy + by - 1) // by; nbx = (ox + bx - 1) // bx
+    for bid in prange(nbz * nby * nbx):
+        b = np.int64(bid)
+        tz = b // (nby * nbx); rem = b - tz * (nby * nbx)
+        ty = rem // nbx; tx = rem - ty * nbx
+        zs = tz * bz; ze = min(oz, zs + bz)
+        ys = ty * by; ye = min(oy, ys + by)
+        xs = tx * bx; xe = min(ox, xs + bx)
+        for z in range(zs, ze):
+            for y in range(ys, ye):
+                base_x = m03 + m01 * y + m02 * z
+                base_y = m13 + m11 * y + m12 * z
+                base_z = m23 + m21 * y + m22 * z
+                row_ok = True
+                for x in range(xs, xe):
+                    px = (base_x + m00 * x) + field[0, z, y, x]
+                    py = (base_y + m10 * x) + field[1, z, y, x]
+                    pz = (base_z + m20 * x) + field[2, z, y, x]
+                    if has_aff:
+                        rx = px - cx; ry = py - cy; rz = pz - cz
+                        px = ct0 + l00 * rx + l01 * ry + l02 * rz
+                        py = ct1 + l10 * rx + l11 * ry + l12 * rz
+                        pz = ct2 + l20 * rx + l21 * ry + l22 * rz
+                    qx = px - ox0; qy = py - oy0; qz = pz - oz0
+                    i0 = iv00 * qx + iv01 * qy + iv02 * qz
+                    i1 = iv10 * qx + iv11 * qy + iv12 * qz
+                    i2 = iv20 * qx + iv21 * qy + iv22 * qz
+                    if 0.0 <= i0 < nx_m1 and 0.0 <= i1 < ny_m1 and 0.0 <= i2 < nz_m1:
+                        x0 = int(i0); y0 = int(i1); z0 = int(i2)
+                        dx = i0 - x0; dy = i1 - y0; dz = i2 - z0
+                        b00 = np.int64(z0) * ny_nx + np.int64(y0) * nx + np.int64(x0)
+                        b01 = b00 + nx; b10 = b00 + ny_nx; b11 = b10 + nx
+                        a0 = flat[b00]; b0 = flat[b01]; c0 = flat[b10]; d0 = flat[b11]
+                        a = fma64(flat[b00 + 1] - a0, dx, a0)
+                        bb = fma64(flat[b01 + 1] - b0, dx, b0)
+                        cc = fma64(flat[b10 + 1] - c0, dx, c0)
+                        dd = fma64(flat[b11 + 1] - d0, dx, d0)
+                        lo = fma64(bb - a, dy, a)
+                        hi = fma64(dd - cc, dy, cc)
+                        output[z, y, x] = fma64(hi - lo, dz, lo)
+                    else:
+                        if not _finite_xyz(px, py, pz):
+                            row_ok = False
+                            output[z, y, x] = default
+                        elif inside(i0, i1, i2, nx, ny, nz):
+                            output[z, y, x] = linear_value(data, i0, i1, i2)
+                        else:
+                            output[z, y, x] = default
+                if not row_ok:
+                    finite[z, y] = False
+
+
 def pull_image64(data, grid, inverse, origin, parameters, default, nearest):
     output = np.empty(grid.shape_zyx, dtype=data.dtype if nearest else np.float64)
     finite = np.empty(grid.shape_zyx[:2], dtype=np.bool_)
-    operation = _pull_parallel if output.size >= 16384 and get_num_threads() > 1 else _pull_serial
+    direct = _field_matches_output_grid(grid, parameters)
+    use_parallel = output.size >= 16384 and get_num_threads() > 1
+    if use_parallel and direct and not nearest and data.flags.c_contiguous:
+        field, _, _, linear, center, translation, mode = parameters
+        matrices_ok = (np.isfinite(grid.index_to_lps).all() and np.isfinite(inverse).all()
+                       and np.isfinite(origin).all()
+                       and (mode != 3 or (np.isfinite(linear).all() and np.isfinite(center).all() and np.isfinite(translation).all())))
+        if matrices_ok and field.flags.c_contiguous:
+            finite.fill(True)
+            _pull_direct_linear64_bricks(data, output, grid.index_to_lps, inverse, origin,
+                                         field, linear, center, translation, mode, default, finite)
+            if not finite.all():
+                raise ValueError("Points must be finite (..., 3) physical or index coordinates")
+            return output
+    operation = _pull_parallel if use_parallel else _pull_serial
     operation(data, output, grid.index_to_lps, inverse, origin, *parameters,
-              default, nearest, finite, _field_matches_output_grid(grid, parameters))
+              default, nearest, finite, direct)
     if not finite.all():
         raise ValueError("Points must be finite (..., 3) physical or index coordinates")
     return output

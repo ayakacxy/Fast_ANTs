@@ -42,19 +42,19 @@ The 40-core runs pin all physical Xeon cores without hyper-threading, demonstrat
 
 ## macOS Metal and CPU, 10 threads
 
-Fast ANTs v0.4.0 on macOS 27.2.1 arm64 with Apple M5 (Mac17,3, 10 CPU cores). Registration uses 10 threads; MLX 0.32.4 and ANTs 2.6.5.
+Fast ANTs v0.6.0 on macOS 27.3 arm64 with Apple M5 (Mac17,3, 10 CPU cores). Registration uses 10 threads; MLX 0.32.4 and ANTs 2.6.5.
 
 | Backend | Complete process / s | Speedup vs ANTs |
 | --- | ---: | ---: |
-| Metal FP32 | **10.79** | **47.1×** |
-| CPU FP32 | **40.00** | **12.7×** |
-| CPU FP64 | **53.59** | **9.44×** |
+| Metal FP32 | **10.53** | **48.2×** |
+| CPU FP32 | **22.08** | **23.0×** |
+| CPU FP64 | **28.06** | **18.0×** |
 | ANTs FP32 | 507.48 | — |
 | ANTs FP64 | 505.85 | — |
 
 Measured sequentially in fresh processes with warmed compilation and OS file caches (Metal FP32: median of two runs; CPU: single runs).
 
-[v0.4.0 macOS data](../assets/benchmarks/v0.4.0-macos-cli-10t.json) · [macOS ANTs baseline](../assets/benchmarks/v0.1.0-native.json) · [macOS quality results](validation.md#native-macos-mri-results)
+[v0.6.0 macOS data](../assets/benchmarks/v0.6.0-macos-cli-10t.json) · [v0.4.0 macOS data](../assets/benchmarks/v0.4.0-macos-cli-10t.json) · [macOS ANTs baseline](../assets/benchmarks/v0.1.0-native.json) · [macOS quality results](validation.md#native-macos-mri-results)
 
 ## Registration parameters
 

@@ -43,6 +43,13 @@ def _function(builder, name, arguments):
     return function
 
 
+def _function2(builder, name, arguments):
+    function = builder.module.globals.get(name)
+    if function is None:
+        function = ir.Function(builder.module, ir.FunctionType(_VECTOR2, arguments), name=name)
+    return function
+
+
 def _load(builder, data, offset):
     pointer = builder.bitcast(builder.gep(data, [offset]), _VECTOR.as_pointer())
     return builder.load(pointer, align=4)
@@ -269,3 +276,204 @@ def derivative_add_slots4_p6(typingctx, derivative, correction, intensity, fixed
         return context.get_dummy_value()
 
     return types.void(derivative, correction, intensity, fixed_bin, moving_bin, w0, w1, w2, w3), codegen
+
+
+def _pack4_f32(builder, w0, w1, w2, w3):
+    vec = ir.Constant(_VECTOR, ir.Undefined)
+    vec = builder.insert_element(vec, w0, ir.Constant(ir.IntType(32), 0))
+    vec = builder.insert_element(vec, w1, ir.Constant(ir.IntType(32), 1))
+    vec = builder.insert_element(vec, w2, ir.Constant(ir.IntType(32), 2))
+    vec = builder.insert_element(vec, w3, ir.Constant(ir.IntType(32), 3))
+    return vec
+
+
+@intrinsic
+def parzen_value_add4_plain(typingctx, joint, fixed_bin, moving_bin, w0, w1, w2, w3):
+    """Add four precomputed Parzen weights to a contiguous FP32 tile without Kahan."""
+    if (not isinstance(joint, types.Array) or joint.dtype != types.float32
+            or joint.ndim != 2 or joint.layout != 'C'
+            or any(w != types.float32 for w in (w0, w1, w2, w3))):
+        raise TypeError('Plain Parzen SIMD needs contiguous FP32 histogram buffer and weights')
+
+    def codegen(context, builder, signature, arguments):
+        histogram = context.make_array(signature.args[0])(context, builder, arguments[0])
+        bins = cgutils.unpack_tuple(builder, histogram.shape, 2)[1]
+        fi = context.cast(builder, arguments[1], signature.args[1], types.intp)
+        mi = context.cast(builder, arguments[2], signature.args[2], types.intp)
+        start = builder.sub(builder.add(builder.mul(fi, bins), mi), ir.Constant(bins.type, 1))
+        weights = _pack4_f32(builder, arguments[3], arguments[4], arguments[5], arguments[6])
+        updated = builder.fadd(_load(builder, histogram.data, start), weights)
+        _store(builder, histogram.data, start, updated)
+        return context.get_dummy_value()
+
+    return types.void(joint, fixed_bin, moving_bin, w0, w1, w2, w3), codegen
+
+
+@intrinsic
+def derivative_add4_plain(typingctx, derivative, intensity, fixed_bin, moving_bin, channel, weight):
+    """Accumulate four contiguous FP32 parameter channels without Kahan."""
+    if (not isinstance(derivative, types.Array) or derivative.dtype != types.float32
+            or derivative.ndim != 3 or derivative.layout != 'C'
+            or not isinstance(intensity, types.Array)
+            or intensity.dtype != types.float32 or intensity.ndim != 1
+            or intensity.layout != 'C' or weight != types.float32):
+        raise TypeError('Plain derivative SIMD needs contiguous FP32 buffers')
+
+    def codegen(context, builder, signature, arguments):
+        target = context.make_array(signature.args[0])(context, builder, arguments[0])
+        values = context.make_array(signature.args[1])(context, builder, arguments[1])
+        _, bins, parameters = cgutils.unpack_tuple(builder, target.shape, 3)
+        fi, mi, first = [context.cast(builder, arguments[i], signature.args[i], types.intp)
+                         for i in (2, 3, 4)]
+        offset = builder.add(builder.mul(builder.add(builder.mul(fi, bins), mi), parameters), first)
+        fma = _function(builder, 'llvm.fma.v4f32', [_VECTOR] * 3)
+        iv = _load(builder, values.data, first)
+        ws = _splat(builder, arguments[5])
+        cur = _load(builder, target.data, offset)
+        _store(builder, target.data, offset, builder.call(fma, [iv, ws, cur]))
+        return context.get_dummy_value()
+
+    return types.void(derivative, intensity, fixed_bin, moving_bin, channel, weight), codegen
+
+
+@intrinsic
+def derivative_add_slots4_p12_plain(typingctx, derivative, intensity, fixed_bin, moving_bin,
+                                    dw0, dw1, dw2, dw3):
+    """Accumulate 4 Parzen slots x 12 Affine channels into a plain FP32 tile."""
+    if (not isinstance(derivative, types.Array) or derivative.dtype != types.float32
+            or derivative.ndim != 3 or derivative.layout != 'C'
+            or not isinstance(intensity, types.Array)
+            or intensity.dtype != types.float32 or intensity.ndim != 1
+            or intensity.layout != 'C'
+            or any(w != types.float32 for w in (dw0, dw1, dw2, dw3))):
+        raise TypeError('Plain derivative P12 SIMD needs contiguous FP32 buffers')
+
+    def codegen(context, builder, signature, arguments):
+        target = context.make_array(signature.args[0])(context, builder, arguments[0])
+        values = context.make_array(signature.args[1])(context, builder, arguments[1])
+        _, bins, parameters = cgutils.unpack_tuple(builder, target.shape, 3)
+        fi = context.cast(builder, arguments[2], signature.args[2], types.intp)
+        mi = context.cast(builder, arguments[3], signature.args[3], types.intp)
+        zero_idx = ir.Constant(fi.type, 0)
+        c4 = ir.Constant(fi.type, 4)
+        c8 = ir.Constant(fi.type, 8)
+        iv0 = _load(builder, values.data, zero_idx)
+        iv1 = _load(builder, values.data, c4)
+        iv2 = _load(builder, values.data, c8)
+        fma = _function(builder, 'llvm.fma.v4f32', [_VECTOR] * 3)
+        row_off = builder.mul(builder.sub(builder.add(builder.mul(fi, bins), mi), ir.Constant(fi.type, 1)), parameters)
+        for slot in range(4):
+            ws = _splat(builder, arguments[4 + slot])
+            for c_off, iv in ((zero_idx, iv0), (c4, iv1), (c8, iv2)):
+                off = builder.add(row_off, c_off)
+                cur = _load(builder, target.data, off)
+                _store(builder, target.data, off, builder.call(fma, [iv, ws, cur]))
+            if slot < 3:
+                row_off = builder.add(row_off, parameters)
+        return context.get_dummy_value()
+
+    return types.void(derivative, intensity, fixed_bin, moving_bin, dw0, dw1, dw2, dw3), codegen
+
+
+@intrinsic
+def derivative_add_slots4_p6_plain(typingctx, derivative, intensity, fixed_bin, moving_bin,
+                                   dw0, dw1, dw2, dw3):
+    """Accumulate 4 Parzen slots x 6 Rigid channels into a plain FP32 tile."""
+    if (not isinstance(derivative, types.Array) or derivative.dtype != types.float32
+            or derivative.ndim != 3 or derivative.layout != 'C'
+            or not isinstance(intensity, types.Array)
+            or intensity.dtype != types.float32 or intensity.ndim != 1
+            or intensity.layout != 'C'
+            or any(w != types.float32 for w in (dw0, dw1, dw2, dw3))):
+        raise TypeError('Plain derivative P6 SIMD needs contiguous FP32 buffers')
+
+    def codegen(context, builder, signature, arguments):
+        target = context.make_array(signature.args[0])(context, builder, arguments[0])
+        values = context.make_array(signature.args[1])(context, builder, arguments[1])
+        _, bins, parameters = cgutils.unpack_tuple(builder, target.shape, 3)
+        fi = context.cast(builder, arguments[2], signature.args[2], types.intp)
+        mi = context.cast(builder, arguments[3], signature.args[3], types.intp)
+        zero_idx = ir.Constant(fi.type, 0)
+        c4 = ir.Constant(fi.type, 4)
+        iv0 = _load(builder, values.data, zero_idx)
+        iv1 = _load2(builder, values.data, c4)
+        fma4 = _function(builder, 'llvm.fma.v4f32', [_VECTOR] * 3)
+        fma2 = _function2(builder, 'llvm.fma.v2f32', [_VECTOR2] * 3)
+        row_off = builder.mul(builder.sub(builder.add(builder.mul(fi, bins), mi), ir.Constant(fi.type, 1)), parameters)
+        for slot in range(4):
+            w = arguments[4 + slot]
+            ws4 = _splat(builder, w)
+            ws2 = _splat2(builder, w)
+            cur0 = _load(builder, target.data, row_off)
+            _store(builder, target.data, row_off, builder.call(fma4, [iv0, ws4, cur0]))
+            off4 = builder.add(row_off, c4)
+            cur1 = _load2(builder, target.data, off4)
+            _store2(builder, target.data, off4, builder.call(fma2, [iv1, ws2, cur1]))
+            if slot < 3:
+                row_off = builder.add(row_off, parameters)
+        return context.get_dummy_value()
+
+    return types.void(derivative, intensity, fixed_bin, moving_bin, dw0, dw1, dw2, dw3), codegen
+
+
+@intrinsic
+def flush_kahan_row2d_f32(typingctx, dst, corr, src, row_idx):
+    """Flush one row of a 2D FP32 tile into Kahan dst/corr and zero src (cols % 4 == 0)."""
+    if (not isinstance(dst, types.Array) or dst.dtype != types.float32
+            or dst.ndim != 2 or dst.layout != 'C'
+            or corr != dst or src != dst):
+        raise TypeError('SIMD Kahan 2D flush needs contiguous FP32 arrays')
+
+    def codegen(context, builder, signature, arguments):
+        d_arr = context.make_array(signature.args[0])(context, builder, arguments[0])
+        c_arr = context.make_array(signature.args[1])(context, builder, arguments[1])
+        s_arr = context.make_array(signature.args[2])(context, builder, arguments[2])
+        _, cols = cgutils.unpack_tuple(builder, d_arr.shape, 2)
+        row = context.cast(builder, arguments[3], signature.args[3], types.intp)
+        base = builder.mul(row, cols)
+        zero_vec = _constant(0.0)
+        four = ir.Constant(cols.type, 4)
+        n_vec = builder.sdiv(cols, four)
+        with cgutils.for_range(builder, n_vec) as loop:
+            off = builder.add(base, builder.mul(loop.index, four))
+            val = _load(builder, s_arr.data, off)
+            tot, rem = _add(builder, _load(builder, d_arr.data, off),
+                            _load(builder, c_arr.data, off), val)
+            _store(builder, d_arr.data, off, tot)
+            _store(builder, c_arr.data, off, rem)
+            _store(builder, s_arr.data, off, zero_vec)
+        return context.get_dummy_value()
+
+    return types.void(dst, corr, src, row_idx), codegen
+
+
+@intrinsic
+def flush_kahan_row3d_f32(typingctx, dst, corr, src, row_idx):
+    """Flush one fixed-bin plane of a 3D FP32 tile into Kahan dst/corr and zero src."""
+    if (not isinstance(dst, types.Array) or dst.dtype != types.float32
+            or dst.ndim != 3 or dst.layout != 'C'
+            or corr != dst or src != dst):
+        raise TypeError('SIMD Kahan 3D flush needs contiguous FP32 arrays')
+
+    def codegen(context, builder, signature, arguments):
+        d_arr = context.make_array(signature.args[0])(context, builder, arguments[0])
+        c_arr = context.make_array(signature.args[1])(context, builder, arguments[1])
+        s_arr = context.make_array(signature.args[2])(context, builder, arguments[2])
+        _, cols, params = cgutils.unpack_tuple(builder, d_arr.shape, 3)
+        row = context.cast(builder, arguments[3], signature.args[3], types.intp)
+        row_len = builder.mul(cols, params)
+        base = builder.mul(row, row_len)
+        zero_vec = _constant(0.0)
+        four = ir.Constant(row_len.type, 4)
+        n_vec = builder.sdiv(row_len, four)
+        with cgutils.for_range(builder, n_vec) as loop:
+            off = builder.add(base, builder.mul(loop.index, four))
+            val = _load(builder, s_arr.data, off)
+            tot, rem = _add(builder, _load(builder, d_arr.data, off),
+                            _load(builder, c_arr.data, off), val)
+            _store(builder, d_arr.data, off, tot)
+            _store(builder, c_arr.data, off, rem)
+            _store(builder, s_arr.data, off, zero_vec)
+        return context.get_dummy_value()
+
+    return types.void(dst, corr, src, row_idx), codegen

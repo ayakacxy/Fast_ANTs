@@ -26,20 +26,21 @@ Small arrays use serial paths to avoid thread scheduling overhead. `--cpu-thread
 
 The useful parallel unit depends on the operator: image sampling splits samples, field operations split rows or slices, and recursive filtering splits lines while retaining the recurrence order within each line.
 
-Selected CPU FP32 metric operations use four-lane LLVM vectors. On Apple Silicon, these compile to 128-bit NEON instructions such as `fmla.4s`, `fsub.4s` and `fdiv.4s`. Threads process independent blocks, while vector lanes process independent values inside each block.
+Selected CPU FP32 and FP64 operators use explicit LLVM vector intrinsics (128-bit `v4f32` and `v2f64` vectors on Apple Silicon NEON and x86 SIMD). Threads process independent blocks, slices, or strips, while vector lanes process independent bins, parameter channels, field components, or adjacent x voxels inside each block.
 
-On x86, LLVM targets the host instruction set (such as AVX2 and AVX-512 on Xeon Gold 6230). Explicit four-lane FP32 operations run at 128-bit width across all CPU architectures.
+On x86, LLVM targets the host instruction set (such as AVX2 and AVX-512 on Xeon Gold 6230). Explicit 128-bit vector intrinsics preserve portable rounding behavior across CPU architectures.
 
-| Operation | Four vector lanes |
+| Operation | Vector lanes |
 | --- | --- |
 | Dense integer sample mapping | Four adjacent samples, with separate integer cells and FP32 offsets |
-| Cubic Parzen accumulation | Four adjacent moving-image bins, each with its own compensated sum |
-| Derivative PDF accumulation | Four contiguous transform-parameter channels |
-| Unmasked CC statistics | Four neighbouring x planes, each retaining its own yz accumulation order |
+| Cubic Parzen accumulation | Four adjacent moving-image bins (FP32 `v4f32` or FP64 `2×v2f64`), each with its own sum |
+| Derivative PDF accumulation | Contiguous transform-parameter channels (4-wide FP32 or 2-wide FP64) |
+| Field Gaussian convolution | 16 adjacent x voxels (`4×v4f32` Kahan on FP32) or 8 adjacent x voxels (`4×v2f64` symmetric on FP64) |
+| Packed-4 field interpolation | All 3 displacement components plus alignment padding in one `v4f32` register |
 
 Histogram vector lanes never accumulate across different samples: each bin and parameter channel preserves standard IEEE rounding and its scalar accumulation order, with scalar tails handling remaining elements.
 
-Source: [shared geometry](../../src/fast_ants/backends/cpu/common/geometry.py), [FP64 filter kernels](../../src/fast_ants/backends/cpu/fp64/filter_kernels.py), [FP32 dense kernels](../../src/fast_ants/backends/cpu/fp32/dense_kernels.py), [FP32 Parzen SIMD](../../src/fast_ants/backends/cpu/fp32/metrics/parzen.py), [four-sample mapping](../../src/fast_ants/backends/cpu/fp32/metrics/coordinates.py).
+Source: [shared geometry](../../src/fast_ants/backends/cpu/common/geometry.py), [FP64 filter kernels](../../src/fast_ants/backends/cpu/fp64/filter_kernels.py), [FP64 Parzen SIMD](../../src/fast_ants/backends/cpu/fp64/metrics/parzen64.py), [FP32 dense kernels](../../src/fast_ants/backends/cpu/fp32/dense_kernels.py), [FP32 Parzen SIMD](../../src/fast_ants/backends/cpu/fp32/metrics/parzen.py), [four-sample mapping](../../src/fast_ants/backends/cpu/fp32/metrics/coordinates.py).
 
 ## 2. Mattes MI: separate value and derivative work
 
@@ -168,7 +169,7 @@ flowchart TD
 
 The queue retains at most $W=\min(n_x,2r_x+1)$ summaries per active row. A summary has 7 FP32 statistics and an integer count. Current planes are merged in order with Chan formulas; the implementation does not subtract an outgoing raw variance from a running squared-sum expression.
 
-Contiguous unmasked volumes take a separable path organized over a 2D grid of `(z, y)` strips. Precomputing plane sample counts and scale terms outside the inner loop avoids redundant arithmetic, interior voxels skip boundary checks, FP32 row reductions use four-way Kahan sums, and fixed strip merge ordering guarantees deterministic results across CPU thread counts without allocating volume-sized statistic buffers. Both update directions share the same window statistics while evaluating only the required centre gradients.
+Contiguous unmasked volumes take a separable path organized over a 2D grid of `(z, y)` strips (`strip_ny = 64` for large volumes to keep Z-halo recomputation low). Precomputing plane sample counts and scale terms outside the inner loop avoids redundant arithmetic; `uint64` loop indexing keeps the X, Y, and Z statistical passes vectorizable; oblique grids use a compact antisymmetric trilinear difference stencil (snapping near-integer matrix-inversion noise before `floor`) for interior gradients; and fixed per-row reduction order guarantees deterministic results across CPU thread counts without allocating volume-sized statistic buffers. Both update directions share the same window statistics while evaluating only the required centre gradients.
 
 ### Metal windows and tiles
 
@@ -178,13 +179,13 @@ Source: [CPU FP32 queue](../../src/fast_ants/backends/cpu/fp32/metrics/cc_queue.
 
 ## 6. Field filtering, composition, and inversion
 
-Field convolution streams directly across the `[3,z,y,x]` layout by adjusting source strides per axis rather than packing temporary line arrays; on Metal, the final pass fuses boundary zeroing and small-variance blending.
+CPU field Gaussian smoothing executes in two passes: a fused X+Y slice pass with an L1-resident Y ring buffer, followed by a Z+boundary+mix pass organized into 4-row Y strips with an L1-resident Z ring buffer (`ring_z`) to avoid power-of-two plane-stride cache set conflicts. FP32 uses 16-wide (`4×v4f32`) Kahan vector intrinsics that preserve exact tap order, while FP64 uses 8-wide (`4×v2f64`) symmetric tap-folding intrinsics. Image recursive Gaussian filtering runs directly on 3D volumes using cache-blocked Y/Z tiles instead of transposing and reshaping whole arrays. On Metal, field convolution streams directly across the `[3,z,y,x]` layout and fuses boundary zeroing and small-variance blending into the final pass.
 
-Metal SyN fuses update scaling with field composition in a single kernel once the global norm is known, eliminating a separate scaled-update allocation.
+Both CPU and Metal SyN fuse update scaling with field composition (`scaled_compose`) once the global norm is known, eliminating a separate scaled-update allocation. On CPU, `scaled_compose` buffers each row's interior base offsets and fractional weights once and interpolates the three field channels sequentially (`c = 0, 1, 2`) to reduce concurrent memory streams and cache contention; inside `syn_step`, it also emits packed field layouts directly for the subsequent inverse solver.
 
-Same-grid inverse residuals operate directly in local voxel indices and physical displacement components, cancelling the common grid transform algebraically to avoid world-coordinate round trips and preserve subvoxel precision near large origins. Residual interpolation, error norms, and finite-value checks share a single pass per solver step.
+Same-grid inverse residuals operate directly in local voxel indices and physical displacement components, cancelling the common grid transform algebraically to avoid world-coordinate round trips and preserve subvoxel precision near large origins. On CPU, FP32 uses 16-byte-aligned `(*shape, 4)` packed fields with `v4f32` trilinear intrinsics and FP64 uses `(*shape, 3)` packed fields; each solver fuses the current inverse update with the next residual evaluation, skips redundant initial composition when starting from a zero field, peels boundary rows, and reuses packed buffers across the four inversions in a SyN step.
 
-Source: [FP64 local residuals](../../src/fast_ants/backends/cpu/fp64/local_fields.py), [FP32 inverse workspace](../../src/fast_ants/backends/cpu/fp32/inverse.py), [Metal field filtering](../../src/fast_ants/backends/metal/filtering.py), [scaled composition](../../src/fast_ants/backends/metal/fields/composition.py).
+Source: [FP64 local residuals](../../src/fast_ants/backends/cpu/fp64/local_fields.py), [FP64 field kernels](../../src/fast_ants/backends/cpu/fp64/field_kernels.py), [FP64 filter kernels](../../src/fast_ants/backends/cpu/fp64/filter_kernels.py), [FP32 inverse workspace](../../src/fast_ants/backends/cpu/fp32/inverse.py), [FP32 dense kernels](../../src/fast_ants/backends/cpu/fp32/dense_kernels.py), [Metal field filtering](../../src/fast_ants/backends/metal/filtering.py), [scaled composition](../../src/fast_ants/backends/metal/fields/composition.py).
 
 ## 7. Workspaces and image preparation
 

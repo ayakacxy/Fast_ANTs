@@ -84,12 +84,13 @@ def smooth_field32(field,variance,*,_buffers=None):
         if _buffers is None:return DisplacementField(field.data.copy(),field.grid)
         np.copyto(_buffers[0],field.data)
         return DisplacementField(_buffers[0],field.grid)
-    values=field.data
+    from fast_ants.backends.cpu.fp32.dense_kernels import smooth_field_xy_z_32
     weight=np.float32(1-variance/.5 if variance<.5 else 1.)
-    for dimension in range(3):
-        kernel=discrete_gaussian_kernel(variance,field.grid.shape_xyz[dimension])
-        values=convolve_field_axis32(values,array32(kernel),dimension,
-            original=field.data if dimension==2 else None,weight=weight if dimension==2 else None,
-            output=None if _buffers is None else _buffers[dimension%2])
+    kx=array32(discrete_gaussian_kernel(variance,field.grid.shape_xyz[0]))
+    ky=array32(discrete_gaussian_kernel(variance,field.grid.shape_xyz[1]))
+    kz=array32(discrete_gaussian_kernel(variance,field.grid.shape_xyz[2]))
+    tmp=None if _buffers is None else _buffers[1]
+    out=None if _buffers is None else _buffers[0]
+    values=smooth_field_xy_z_32(field.data,kx,ky,kz,weight,tmp=tmp,output=out)
     return DisplacementField(values,field.grid)
 

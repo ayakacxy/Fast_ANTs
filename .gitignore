@@ -24,5 +24,6 @@ validation/experiments/
 results/
 runs/
 .cleanup-records/
+.work/
 setup/
 .DS_Store

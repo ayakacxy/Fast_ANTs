@@ -4,7 +4,7 @@
 
 **基于 ANTs 配准算法的 Python 加速实现。**
 
-[![Version: 0.5.0](https://img.shields.io/badge/Version-0.5.0-5D5FEF)](docs/zh-CN/changelog.md)
+[![Version: 0.6.0](https://img.shields.io/badge/Version-0.6.0-5D5FEF)](docs/zh-CN/changelog.md)
 [![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-blue)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![CPU: Numba](https://img.shields.io/badge/CPU-Numba-00A3E0)](docs/zh-CN/optimizations.md)
@@ -36,13 +36,13 @@ Fast ANTs 用 Python 实现了 ANTs/ITK 的刚体 → 仿射 → greedy SyN 配�
 | Linux · RTX 2080 Ti + 双路 Xeon / 32 | CPU FP64 | 37.20 | 10.7× | 0.6644 | 1.434 |
 | Linux · RTX 2080 Ti + 双路 Xeon / 32 | 官方 ANTs FP32 | 334.32 | — | 0.6637 | 1.429 |
 | Linux · RTX 2080 Ti + 双路 Xeon / 32 | 官方 ANTs FP64 | 396.34 | — | 0.6639 | 1.434 |
-| macOS · Apple M5 / 10 | Metal FP32 | **10.79** | **47.1×** | 0.6629 | 1.425 |
-| macOS · Apple M5 / 10 | CPU FP32 | 40.00 | 12.7× | 0.6642 | 1.441 |
-| macOS · Apple M5 / 10 | CPU FP64 | 53.59 | 9.44× | 0.6644 | 1.434 |
+| macOS · Apple M5 / 10 | Metal FP32 | **10.53** | **48.2×** | 0.6629 | 1.425 |
+| macOS · Apple M5 / 10 | CPU FP32 | **22.08** | **23.0×** | 0.6644 | 1.436 |
+| macOS · Apple M5 / 10 | CPU FP64 | **28.06** | **18.0×** | 0.6644 | 1.434 |
 | macOS · Apple M5 / 10 | 官方 ANTs FP32 | 507.48 | — | 0.6644 | 1.432 |
 | macOS · Apple M5 / 10 | 官方 ANTs FP64 | 505.85 | — | 0.6644 | 1.434 |
 
-- **计时说明**：在预热编译缓存后记录完整进程耗时，涵盖启动、图像读取、配准、GPU 同步与回传、结果写出及内置质量检查。Linux 与 macOS Metal 取两次运行中位数，Windows 与 macOS CPU 为单次运行。Linux 若使用全部 40 颗物理 Xeon 核心（`--cpu-threads 40`），CPU FP32 与 CPU FP64 分别耗时 **31.72 s**（10.5×）和 **29.72 s**（13.3×）。加速比在同一硬件、相同精度下与官方 ANTs 基线对比。
+- **计时说明**：在预热编译缓存后记录完整进程耗时，涵盖启动、图像读取、配准、GPU 同步与回传、结果写出及内置质量检查。macOS 为 v0.6.0 实测结果，Windows 与 Linux 保留 v0.4.0 实测结果。Linux 与 macOS Metal 取两次运行中位数，Windows 与 macOS CPU 为单次运行。Linux 若使用全部 40 颗物理 Xeon 核心（`--cpu-threads 40`，v0.4.0），CPU FP32 与 CPU FP64 分别耗时 **31.72 s**（10.5×）和 **29.72 s**（13.3×）。加速比在同一硬件、相同精度下与官方 ANTs 基线对比。
 - **质量评估**：Linux、macOS 与各平台官方 ANTs 保存的变换均由统一的 CPU FP64 采样器重新应用后评估。Windows 端全部运行均确认正向与逆向 Jacobian 严格为正（最小值 ≥ 0.161，非正体素数为 0）、全图 NCC 稳定在 0.9176–0.9178，且 CUDA 逆一致性 RMS 为 0.0231 mm；逐项指标与参考基准见[测试与质量评估](docs/zh-CN/validation.md#windows-原始-mri-结果)。平均地标误差取 4 组手动标注对应点在配准后的平均距离；前景归一化互相关（NCC）在固定图像前景区域 $\Omega$（强度高于最小值加上 5% 强度范围的体素）上计算：
 
 ```math
@@ -87,20 +87,20 @@ Python 发行包名、导入模块名和命令行入口均为 `fast_ants`（要�
 
 ```bash
 python -m pip wheel . --no-deps -w dist
-python -m pip install ./dist/fast_ants-0.5.0-py3-none-any.whl
+python -m pip install ./dist/fast_ants-0.6.0-py3-none-any.whl
 ```
 
 如需启用 GPU 后端，安装对应的可选依赖：
 
 ```bash
 # Apple Silicon macOS（Metal / MLX）
-python -m pip install './dist/fast_ants-0.5.0-py3-none-any.whl[metal]'
+python -m pip install './dist/fast_ants-0.6.0-py3-none-any.whl[metal]'
 
 # NVIDIA GPU，CUDA 12.x（CuPy）
-python -m pip install './dist/fast_ants-0.5.0-py3-none-any.whl[cuda]'
+python -m pip install './dist/fast_ants-0.6.0-py3-none-any.whl[cuda]'
 
 # NVIDIA GPU，CUDA 13.x（CuPy）
-python -m pip install './dist/fast_ants-0.5.0-py3-none-any.whl[cuda13]'
+python -m pip install './dist/fast_ants-0.6.0-py3-none-any.whl[cuda13]'
 ```
 
 同一环境只需安装与本机 CUDA 版本匹配的一种 CuPy。CPU 后端仅依赖 NumPy、NiBabel 和 Numba，无需安装 GPU 运行库。Windows PowerShell 命令、源码可编辑安装及 conda 环境配置见[安装说明](docs/zh-CN/installation.md)。

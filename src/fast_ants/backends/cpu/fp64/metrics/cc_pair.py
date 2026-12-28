@@ -110,16 +110,17 @@ def _compute_x_row64(fixed, moving, z, y, nx, rx, out_1d):
             _x_window64(fixed, moving, z, y, 0, x + 3, x, out_1d)
         inv5 = 0.2
         for x in range(2, nx - 2):
-            af = fixed[z, y, x - 2]
-            am = moving[z, y, x - 2]
-            f1 = fixed[z, y, x - 1] - af
-            f2 = fixed[z, y, x] - af
-            f3 = fixed[z, y, x + 1] - af
-            f4 = fixed[z, y, x + 2] - af
-            m1 = moving[z, y, x - 1] - am
-            m2 = moving[z, y, x] - am
-            m3 = moving[z, y, x + 1] - am
-            m4 = moving[z, y, x + 2] - am
+            ux = np.uint64(x)
+            af = fixed[z, y, ux - np.uint64(2)]
+            am = moving[z, y, ux - np.uint64(2)]
+            f1 = fixed[z, y, ux - np.uint64(1)] - af
+            f2 = fixed[z, y, ux] - af
+            f3 = fixed[z, y, ux + np.uint64(1)] - af
+            f4 = fixed[z, y, ux + np.uint64(2)] - af
+            m1 = moving[z, y, ux - np.uint64(1)] - am
+            m2 = moving[z, y, ux] - am
+            m3 = moving[z, y, ux + np.uint64(1)] - am
+            m4 = moving[z, y, ux + np.uint64(2)] - am
             mf = (f1 + f2 + f3 + f4) * inv5
             mm = (m1 + m2 + m3 + m4) * inv5
             d0f = -mf
@@ -132,13 +133,13 @@ def _compute_x_row64(fixed, moving, z, y, nx, rx, out_1d):
             d2m = m2 - mm
             d3m = m3 - mm
             d4m = m4 - mm
-            out_1d[0, x] = af
-            out_1d[1, x] = am
-            out_1d[2, x] = mf
-            out_1d[3, x] = mm
-            out_1d[4, x] = d0f * d0f + d1f * d1f + d2f * d2f + d3f * d3f + d4f * d4f
-            out_1d[5, x] = d0m * d0m + d1m * d1m + d2m * d2m + d3m * d3m + d4m * d4m
-            out_1d[6, x] = d0f * d0m + d1f * d1m + d2f * d2m + d3f * d3m + d4f * d4m
+            out_1d[0, ux] = af
+            out_1d[1, ux] = am
+            out_1d[2, ux] = mf
+            out_1d[3, ux] = mm
+            out_1d[4, ux] = d0f * d0f + d1f * d1f + d2f * d2f + d3f * d3f + d4f * d4f
+            out_1d[5, ux] = d0m * d0m + d1m * d1m + d2m * d2m + d3m * d3m + d4m * d4m
+            out_1d[6, ux] = d0f * d0m + d1f * d1m + d2f * d2m + d3f * d3m + d4f * d4m
         for x in (nx - 2, nx - 1):
             _x_window64(fixed, moving, z, y, x - 2, nx, x, out_1d)
         return
@@ -146,8 +147,55 @@ def _compute_x_row64(fixed, moving, z, y, nx, rx, out_1d):
         _x_window64(fixed, moving, z, y, max(0, x - rx), min(nx, x + rx + 1), x, out_1d)
 
 
-@njit(cache=True, fastmath=False)
-def _build_xy_strip64(fixed, moving, z, rx, ry, x_counts, ring_y, yf, ym, mf, mm, ff, mm2, fm, out_strip, yb, ye):
+def _build_antisym_stencil64(shift, spacing):
+    """Precompute at most 8 nonzero antisymmetric trilinear difference pairs per channel."""
+    offsets = np.zeros((3, 8, 3), dtype=np.int32)
+    weights = np.zeros((3, 8), dtype=np.float64)
+    counts = np.zeros(3, dtype=np.int32)
+    max_dx = 0; max_dy = 0; max_dz = 0
+    for c in range(3):
+        sx, sy, sz = float(shift[0, c]), float(shift[1, c]), float(shift[2, c])
+        sp = float(spacing[c])
+        if not (math.isfinite(sx) and math.isfinite(sy) and math.isfinite(sz) and math.isfinite(sp) and sp > 0.0):
+            return offsets, weights, counts, 1 << 20, 1 << 20, 1 << 20, False
+        # Snap near-integer shift noise from matrix inversion before floor().
+        if abs(sx - round(sx)) <= 1e-14:
+            sx = float(round(sx))
+        if abs(sy - round(sy)) <= 1e-14:
+            sy = float(round(sy))
+        if abs(sz - round(sz)) <= 1e-14:
+            sz = float(round(sz))
+        ix = int(math.floor(sx)); fx = sx - ix
+        iy = int(math.floor(sy)); fy = sy - iy
+        iz = int(math.floor(sz)); fz = sz - iz
+        n = 0
+        for dz_b in (0, 1):
+            wz = fz if dz_b else (1.0 - fz)
+            dz = iz + dz_b
+            for dy_b in (0, 1):
+                wy = fy if dy_b else (1.0 - fy)
+                dy = iy + dy_b
+                for dx_b in (0, 1):
+                    wx = fx if dx_b else (1.0 - fx)
+                    dx = ix + dx_b
+                    if dx == 0 and dy == 0 and dz == 0:
+                        continue
+                    w = (wx * wy * wz) / sp
+                    if w != 0.0:
+                        offsets[c, n, 0] = dz
+                        offsets[c, n, 1] = dy
+                        offsets[c, n, 2] = dx
+                        weights[c, n] = w
+                        n += 1
+                        if abs(dx) > max_dx: max_dx = abs(dx)
+                        if abs(dy) > max_dy: max_dy = abs(dy)
+                        if abs(dz) > max_dz: max_dz = abs(dz)
+        counts[c] = n
+    return offsets, weights, counts, max_dx, max_dy, max_dz, True
+
+
+@njit(cache=True, fastmath=False, error_model="numpy")
+def _build_xy_strip64(fixed, moving, z, rx, ry, x_counts_f, ring_y, yf, ym, mf, mm, ff, mm2, fm, out_strip, yb, ye):
     _, ny, nx = fixed.shape
     ring_y_len = 2 * ry + 1
     pre_lo = max(0, yb - ry)
@@ -158,41 +206,44 @@ def _build_xy_strip64(fixed, moving, z, rx, ry, x_counts, ring_y, yf, ym, mf, mm
         yy_in = y + ry
         if yy_in < ny and yy_in > pre_hi:
             _compute_x_row64(fixed, moving, z, yy_in, nx, rx, ring_y[yy_in % ring_y_len])
+        dy_out = y - yb
         y0 = max(0, y - ry)
         y1 = min(ny, y + ry + 1)
         s0 = y0 % ring_y_len
         for x in range(nx):
-            yf[x] = ring_y[s0, 0, x]
-            ym[x] = ring_y[s0, 1, x]
-            mf[x] = ring_y[s0, 2, x]
-            mm[x] = ring_y[s0, 3, x]
-            ff[x] = ring_y[s0, 4, x]
-            mm2[x] = ring_y[s0, 5, x]
-            fm[x] = ring_y[s0, 6, x]
+            ux = np.uint64(x)
+            yf[ux] = ring_y[s0, 0, ux]
+            ym[ux] = ring_y[s0, 1, ux]
+            mf[ux] = ring_y[s0, 2, ux]
+            mm[ux] = ring_y[s0, 3, ux]
+            ff[ux] = ring_y[s0, 4, ux]
+            mm2[ux] = ring_y[s0, 5, ux]
+            fm[ux] = ring_y[s0, 6, ux]
         k = 1
         for yy in range(y0 + 1, y1):
             k += 1
             sy = yy % ring_y_len
             frac = 1.0 / float(k)
-            km1 = float(k - 1)
+            scale_y = float(k - 1) * frac
             for x in range(nx):
-                cw = float(x_counts[x]) * km1 * frac
-                df = (ring_y[sy, 0, x] - yf[x]) + (ring_y[sy, 2, x] - mf[x])
-                dm = (ring_y[sy, 1, x] - ym[x]) + (ring_y[sy, 3, x] - mm[x])
-                mf[x] += df * frac
-                mm[x] += dm * frac
-                ff[x] = ff[x] + ring_y[sy, 4, x] + df * df * cw
-                mm2[x] = mm2[x] + ring_y[sy, 5, x] + dm * dm * cw
-                fm[x] = fm[x] + ring_y[sy, 6, x] + df * dm * cw
-        dy_out = y - yb
+                ux = np.uint64(x)
+                cw = x_counts_f[ux] * scale_y
+                df = (ring_y[sy, 0, ux] - yf[ux]) + (ring_y[sy, 2, ux] - mf[ux])
+                dm = (ring_y[sy, 1, ux] - ym[ux]) + (ring_y[sy, 3, ux] - mm[ux])
+                mf[ux] += df * frac
+                mm[ux] += dm * frac
+                ff[ux] = ff[ux] + ring_y[sy, 4, ux] + df * df * cw
+                mm2[ux] = mm2[ux] + ring_y[sy, 5, ux] + dm * dm * cw
+                fm[ux] = fm[ux] + ring_y[sy, 6, ux] + df * dm * cw
         for x in range(nx):
-            out_strip[0, dy_out, x] = yf[x]
-            out_strip[1, dy_out, x] = ym[x]
-            out_strip[2, dy_out, x] = mf[x]
-            out_strip[3, dy_out, x] = mm[x]
-            out_strip[4, dy_out, x] = ff[x]
-            out_strip[5, dy_out, x] = mm2[x]
-            out_strip[6, dy_out, x] = fm[x]
+            ux = np.uint64(x)
+            out_strip[0, dy_out, ux] = yf[ux]
+            out_strip[1, dy_out, ux] = ym[ux]
+            out_strip[2, dy_out, ux] = mf[ux]
+            out_strip[3, dy_out, ux] = mm[ux]
+            out_strip[4, dy_out, ux] = ff[ux]
+            out_strip[5, dy_out, ux] = mm2[ux]
+            out_strip[6, dy_out, ux] = fm[ux]
 
 
 @njit(cache=True, fastmath=False, inline="always")
@@ -333,22 +384,53 @@ def _oblique_gradients64(fixed, moving, z, y, x, geometry, origin, inverse, spac
             grad_m[c] = 0.0
 
 
-@njit(cache=True, fastmath=False, parallel=True)
+@njit(cache=True, fastmath=False, inline="always")
+def _oblique_stencil_interior64(f_flat, m_flat, idx, z, y, x,
+                                deltas, weights, cnt0, cnt1, cnt2,
+                                fw, rw, forward, reverse):
+    gm = 0.0; gf = 0.0
+    for k in range(cnt0):
+        d = deltas[0, k]; w = weights[0, k]
+        gm += w * (m_flat[idx + d] - m_flat[idx - d])
+        gf += w * (f_flat[idx + d] - f_flat[idx - d])
+    forward[0, z, y, x] = fw * gm
+    reverse[0, z, y, x] = rw * gf
+    gm = 0.0; gf = 0.0
+    for k in range(cnt1):
+        d = deltas[1, k]; w = weights[1, k]
+        gm += w * (m_flat[idx + d] - m_flat[idx - d])
+        gf += w * (f_flat[idx + d] - f_flat[idx - d])
+    forward[1, z, y, x] = fw * gm
+    reverse[1, z, y, x] = rw * gf
+    gm = 0.0; gf = 0.0
+    for k in range(cnt2):
+        d = deltas[2, k]; w = weights[2, k]
+        gm += w * (m_flat[idx + d] - m_flat[idx - d])
+        gf += w * (f_flat[idx + d] - f_flat[idx - d])
+    forward[2, z, y, x] = fw * gm
+    reverse[2, z, y, x] = rw * gf
+
+
+@njit(cache=True, fastmath=False, error_model="numpy", parallel=True)
 def _work_separable64(fixed, moving, radii, geometry, origin, inverse, spacing,
                       fast_shift, shift, forward, reverse, is_axial, ax0, ax1, ax2, s0, s1, s2,
+                      stencil_ok, st_offsets, st_weights, st_counts, st_mx, st_my, st_mz,
                       nz_slabs, ny_strips, strip_ny):
     nz, ny, nx = fixed.shape
+    ny_nx = np.int64(ny) * np.int64(nx)
+    f_flat = fixed.reshape(-1)
+    m_flat = moving.reshape(-1)
     rx = min(int(radii[0]), nx - 1)
     ry = min(int(radii[1]), ny - 1)
     rz = min(int(radii[2]), nz - 1)
     ring_y_len = 2 * ry + 1
     ring_z_len = 2 * rz + 1
-    x_counts = np.empty(nx, np.int64)
+    x_counts_f = np.empty(nx, np.float64)
     for x in range(nx):
-        x_counts[x] = min(nx, x + rx + 1) - max(0, x - rx)
-    y_counts = np.empty(ny, np.int64)
+        x_counts_f[x] = float(min(nx, x + rx + 1) - max(0, x - rx))
+    y_counts_f = np.empty(ny, np.float64)
     for y in range(ny):
-        y_counts[y] = min(ny, y + ry + 1) - max(0, y - ry)
+        y_counts_f[y] = float(min(ny, y + ry + 1) - max(0, y - ry))
 
     inv_sp0 = 1.0 / spacing[0]
     inv_sp1 = 1.0 / spacing[1]
@@ -359,13 +441,20 @@ def _work_separable64(fixed, moving, radii, geometry, origin, inverse, spacing,
     s01, s11, s21 = shift[0, 1], shift[1, 1], shift[2, 1]
     s02, s12, s22 = shift[0, 2], shift[1, 2], shift[2, 2]
     mx = nx; my = ny; mz = nz
-    if fast_shift and nx <= 1048576 and ny <= 1048576 and nz <= 1048576:
-        mx = int(math.ceil(max(abs(s00), max(abs(s01), abs(s02))))) + 1
-        my = int(math.ceil(max(abs(s10), max(abs(s11), abs(s12))))) + 1
-        mz = int(math.ceil(max(abs(s20), max(abs(s21), abs(s22))))) + 1
+    if fast_shift and stencil_ok and nx <= 1048576 and ny <= 1048576 and nz <= 1048576:
+        mx = max(st_mx, int(math.ceil(max(abs(s00), max(abs(s01), abs(s02)))))) + 1
+        my = max(st_my, int(math.ceil(max(abs(s10), max(abs(s11), abs(s12)))))) + 1
+        mz = max(st_mz, int(math.ceil(max(abs(s20), max(abs(s21), abs(s22)))))) + 1
     ix_lo, ix_hi = mx, nx - 1 - mx
     iy_lo, iy_hi = my, ny - 1 - my
     iz_lo, iz_hi = mz, nz - 1 - mz
+    deltas = np.zeros((3, 8), np.int64)
+    for c in range(3):
+        for k in range(st_counts[c]):
+            deltas[c, k] = (np.int64(st_offsets[c, k, 0]) * ny_nx +
+                            np.int64(st_offsets[c, k, 1]) * nx +
+                            np.int64(st_offsets[c, k, 2]))
+    cnt0, cnt1, cnt2 = st_counts[0], st_counts[1], st_counts[2]
 
     tasks = nz_slabs * ny_strips
     row_scores = np.zeros((nz, ny), np.float64)
@@ -398,48 +487,45 @@ def _work_separable64(fixed, moving, radii, geometry, origin, inverse, spacing,
         z_pre_lo = max(0, z_begin - rz)
         z_pre_hi = min(nz - 1, z_begin + rz)
         for zz in range(z_pre_lo, z_pre_hi + 1):
-            _build_xy_strip64(fixed, moving, zz, rx, ry, x_counts, ring_y,
+            _build_xy_strip64(fixed, moving, zz, rx, ry, x_counts_f, ring_y,
                               yf, ym, mf, mm, ff, mm2, fm, ring_2d[zz % ring_z_len], yb, ye)
         cur_z_hi = z_pre_hi
         for z in range(z_begin, z_end):
             z_in = z + rz
             if z_in < nz and z_in > cur_z_hi:
-                _build_xy_strip64(fixed, moving, z_in, rx, ry, x_counts, ring_y,
+                _build_xy_strip64(fixed, moving, z_in, rx, ry, x_counts_f, ring_y,
                                   yf, ym, mf, mm, ff, mm2, fm, ring_2d[z_in % ring_z_len], yb, ye)
                 cur_z_hi = z_in
+            z_interior = not is_axial and fast_shift and stencil_ok and iz_lo <= z < iz_hi
             z0 = max(0, z - rz)
             z1 = min(nz, z + rz + 1)
             sz0 = z0 % ring_z_len
-            z_interior = not is_axial and fast_shift and iz_lo <= z < iz_hi
             for y in range(yb, ye):
                 sy_idx = y - yb
-                yc = y_counts[y]
+                yc_f = y_counts_f[y]
+                row_sc = 0.0
+                row_int = z_interior and iy_lo <= y < iy_hi
+                row_base = np.int64(z) * ny_nx + np.int64(y) * nx
                 for x in range(nx):
-                    zaf[x] = ring_2d[sz0, 0, sy_idx, x]
-                    zam[x] = ring_2d[sz0, 1, sy_idx, x]
-                    zmf[x] = ring_2d[sz0, 2, sy_idx, x]
-                    zmm[x] = ring_2d[sz0, 3, sy_idx, x]
-                    zff[x] = ring_2d[sz0, 4, sy_idx, x]
-                    zmm2[x] = ring_2d[sz0, 5, sy_idx, x]
-                    zfm[x] = ring_2d[sz0, 6, sy_idx, x]
+                    ux = np.uint64(x)
+                    zaf[ux] = ring_2d[sz0, 0, sy_idx, ux]; zam[ux] = ring_2d[sz0, 1, sy_idx, ux]
+                    zmf[ux] = ring_2d[sz0, 2, sy_idx, ux]; zmm[ux] = ring_2d[sz0, 3, sy_idx, ux]
+                    zff[ux] = ring_2d[sz0, 4, sy_idx, ux]; zmm2[ux] = ring_2d[sz0, 5, sy_idx, ux]; zfm[ux] = ring_2d[sz0, 6, sy_idx, ux]
                 k = 1
                 for zz in range(z0 + 1, z1):
                     k += 1
                     sz = zz % ring_z_len
                     frac = 1.0 / float(k)
-                    km1 = float(k - 1)
+                    scale_z = yc_f * float(k - 1) * frac
                     for x in range(nx):
-                        cw = float(yc * x_counts[x]) * km1 * frac
-                        df = (ring_2d[sz, 0, sy_idx, x] - zaf[x]) + (ring_2d[sz, 2, sy_idx, x] - zmf[x])
-                        dm = (ring_2d[sz, 1, sy_idx, x] - zam[x]) + (ring_2d[sz, 3, sy_idx, x] - zmm[x])
-                        zmf[x] += df * frac
-                        zmm[x] += dm * frac
-                        zff[x] = zff[x] + ring_2d[sz, 4, sy_idx, x] + df * df * cw
-                        zmm2[x] = zmm2[x] + ring_2d[sz, 5, sy_idx, x] + dm * dm * cw
-                        zfm[x] = zfm[x] + ring_2d[sz, 6, sy_idx, x] + df * dm * cw
-
-                row_sc = 0.0
-                row_int = z_interior and iy_lo <= y < iy_hi
+                        ux = np.uint64(x)
+                        cw = x_counts_f[ux] * scale_z
+                        df = (ring_2d[sz, 0, sy_idx, ux] - zaf[ux]) + (ring_2d[sz, 2, sy_idx, ux] - zmf[ux])
+                        dm = (ring_2d[sz, 1, sy_idx, ux] - zam[ux]) + (ring_2d[sz, 3, sy_idx, ux] - zmm[ux])
+                        zmf[ux] += df * frac; zmm[ux] += dm * frac
+                        zff[ux] = zff[ux] + ring_2d[sz, 4, sy_idx, ux] + df * df * cw
+                        zmm2[ux] = zmm2[ux] + ring_2d[sz, 5, sy_idx, ux] + dm * dm * cw
+                        zfm[ux] = zfm[ux] + ring_2d[sz, 6, sy_idx, ux] + df * dm * cw
                 for x in range(nx):
                     ff_v = zff[x]; mm2_v = zmm2[x]; fm_v = zfm[x]
                     product = ff_v * mm2_v
@@ -447,7 +533,6 @@ def _work_separable64(fixed, moving, radii, geometry, origin, inverse, spacing,
                     if abs(product) > epsilon:
                         score = fm_v * fm_v / product
                     row_sc -= score
-
                     if ff_v > epsilon and mm2_v > epsilon:
                         anchor_f = fixed[z, y, x]
                         anchor_m = moving[z, y, x]
@@ -462,16 +547,13 @@ def _work_separable64(fixed, moving, radii, geometry, origin, inverse, spacing,
                             gm0 = _axis_grad64(moving, anchor_m, z, y, x, nz, ny, nx, ax0, s0, inv_sp0)
                             gm1 = _axis_grad64(moving, anchor_m, z, y, x, nz, ny, nx, ax1, s1, inv_sp1)
                             gm2 = _axis_grad64(moving, anchor_m, z, y, x, nz, ny, nx, ax2, s2, inv_sp2)
-                            forward[0, z, y, x] = fw * gm0
-                            forward[1, z, y, x] = fw * gm1
-                            forward[2, z, y, x] = fw * gm2
-                            reverse[0, z, y, x] = rw * gf0
-                            reverse[1, z, y, x] = rw * gf1
-                            reverse[2, z, y, x] = rw * gf2
+                            forward[0, z, y, x] = fw * gm0; forward[1, z, y, x] = fw * gm1; forward[2, z, y, x] = fw * gm2
+                            reverse[0, z, y, x] = rw * gf0; reverse[1, z, y, x] = rw * gf1; reverse[2, z, y, x] = rw * gf2
                         elif row_int and ix_lo <= x < ix_hi:
-                            _oblique_shift_interior64(fixed, moving, z, y, x,
-                                                      s00, s10, s20, s01, s11, s21, s02, s12, s22,
-                                                      inv_sp0, inv_sp1, inv_sp2, fw, rw, forward, reverse)
+                            _oblique_stencil_interior64(
+                                f_flat, m_flat, row_base + x, z, y, x,
+                                deltas, st_weights, cnt0, cnt1, cnt2,
+                                fw, rw, forward, reverse)
                         elif fast_shift:
                             _oblique_shift_boundary64(fixed, moving, z, y, x, nz, ny, nx,
                                                       s00, s10, s20, s01, s11, s21, s02, s12, s22,
@@ -479,19 +561,11 @@ def _work_separable64(fixed, moving, radii, geometry, origin, inverse, spacing,
                         else:
                             _oblique_gradients64(fixed, moving, z, y, x, geometry, origin, inverse,
                                                  spacing, point, negative, positive, grad_f, grad_m)
-                            forward[0, z, y, x] = fw * grad_m[0]
-                            forward[1, z, y, x] = fw * grad_m[1]
-                            forward[2, z, y, x] = fw * grad_m[2]
-                            reverse[0, z, y, x] = rw * grad_f[0]
-                            reverse[1, z, y, x] = rw * grad_f[1]
-                            reverse[2, z, y, x] = rw * grad_f[2]
+                            forward[0, z, y, x] = fw * grad_m[0]; forward[1, z, y, x] = fw * grad_m[1]; forward[2, z, y, x] = fw * grad_m[2]
+                            reverse[0, z, y, x] = rw * grad_f[0]; reverse[1, z, y, x] = rw * grad_f[1]; reverse[2, z, y, x] = rw * grad_f[2]
                     else:
-                        forward[0, z, y, x] = 0.0
-                        forward[1, z, y, x] = 0.0
-                        forward[2, z, y, x] = 0.0
-                        reverse[0, z, y, x] = 0.0
-                        reverse[1, z, y, x] = 0.0
-                        reverse[2, z, y, x] = 0.0
+                        forward[0, z, y, x] = 0.0; forward[1, z, y, x] = 0.0; forward[2, z, y, x] = 0.0
+                        reverse[0, z, y, x] = 0.0; reverse[1, z, y, x] = 0.0; reverse[2, z, y, x] = 0.0
                 row_scores[z, y] = row_sc
 
     fs = 0.0
@@ -531,11 +605,23 @@ def local_cc_pair(fixed, moving, radii, geometry, origin, inverse, spacing, *,
     )
     if fast_shift and not (np.isfinite(shift).all() and np.max(np.abs(shift)) <= 16.0):
         fast_shift = False
+    if fast_shift:
+        st_offsets, st_weights, st_counts, st_mx, st_my, st_mz, stencil_ok = _build_antisym_stencil64(shift, spacing)
+    else:
+        st_offsets = np.zeros((3, 8, 3), np.int32)
+        st_weights = np.zeros((3, 8), np.float64)
+        st_counts = np.zeros(3, np.int32)
+        st_mx = st_my = st_mz = 0
+        stencil_ok = False
+    if not fixed.flags.c_contiguous:
+        fixed = np.ascontiguousarray(fixed, np.float64)
+    if not moving.flags.c_contiguous:
+        moving = np.ascontiguousarray(moving, np.float64)
     nz, ny, _ = fixed.shape
     use_parallel = fixed.size >= 16384 and get_num_threads() > 1
     if use_parallel:
         target_tasks = max(1, get_num_threads() * 2)
-        strip_ny = min(16 if target_tasks >= 24 else 32, ny)
+        strip_ny = min(64 if ny >= 64 else 32, ny)
         ny_strips = max(1, (ny + strip_ny - 1) // strip_ny)
         nz_slabs = min(nz, max(1, (target_tasks + ny_strips - 1) // ny_strips))
     else:
@@ -545,6 +631,7 @@ def local_cc_pair(fixed, moving, radii, geometry, origin, inverse, spacing, *,
     fs, rs = _work_separable64(
         fixed, moving, radii, geometry, origin, inverse, spacing,
         fast_shift, shift, forward, reverse, is_axial, ax0, ax1, ax2, s0, s1, s2,
+        stencil_ok, st_offsets, st_weights, st_counts, st_mx, st_my, st_mz,
         nz_slabs, ny_strips, strip_ny,
     )
     return fs, rs, forward, reverse

@@ -4,7 +4,7 @@
 
 **An accelerated Python implementation of ANTs registration algorithms.**
 
-[![Version: 0.5.0](https://img.shields.io/badge/Version-0.5.0-5D5FEF)](docs/en/changelog.md)
+[![Version: 0.6.0](https://img.shields.io/badge/Version-0.6.0-5D5FEF)](docs/en/changelog.md)
 [![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-blue)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![CPU: Numba](https://img.shields.io/badge/CPU-Numba-00A3E0)](docs/en/optimizations.md)
@@ -36,13 +36,13 @@ End-to-end registration of the same 256×256×150 T1 MRI pair (`brain-syn` prese
 | Linux · RTX 2080 Ti + dual Xeon / 32 | CPU FP64 | 37.20 | 10.7× | 0.6644 | 1.434 |
 | Linux · RTX 2080 Ti + dual Xeon / 32 | Official ANTs FP32 | 334.32 | — | 0.6637 | 1.429 |
 | Linux · RTX 2080 Ti + dual Xeon / 32 | Official ANTs FP64 | 396.34 | — | 0.6639 | 1.434 |
-| macOS · Apple M5 / 10 | Metal FP32 | **10.79** | **47.1×** | 0.6629 | 1.425 |
-| macOS · Apple M5 / 10 | CPU FP32 | 40.00 | 12.7× | 0.6642 | 1.441 |
-| macOS · Apple M5 / 10 | CPU FP64 | 53.59 | 9.44× | 0.6644 | 1.434 |
+| macOS · Apple M5 / 10 | Metal FP32 | **10.53** | **48.2×** | 0.6629 | 1.425 |
+| macOS · Apple M5 / 10 | CPU FP32 | **22.08** | **23.0×** | 0.6644 | 1.436 |
+| macOS · Apple M5 / 10 | CPU FP64 | **28.06** | **18.0×** | 0.6644 | 1.434 |
 | macOS · Apple M5 / 10 | Official ANTs FP32 | 507.48 | — | 0.6644 | 1.432 |
 | macOS · Apple M5 / 10 | Official ANTs FP64 | 505.85 | — | 0.6644 | 1.434 |
 
-- **Timing scope**: full fresh-process wall-clock time measured with warmed compilation caches, covering startup, image loading, registration, GPU synchronization and downloads, output writing, and built-in quality checks. Linux and macOS Metal times are medians of two runs; Windows and macOS CPU times are single runs. With all 40 physical Xeon cores on Linux (`--cpu-threads 40`), CPU FP32 finishes in **31.72 s** (10.5×) and CPU FP64 finishes in **29.72 s** (13.3×). Speedups compare matching precision against the official ANTs baseline on the same machine.
+- **Timing scope**: full fresh-process wall-clock time measured with warmed compilation caches, covering startup, image loading, registration, GPU synchronization and downloads, output writing, and built-in quality checks. macOS rows reflect v0.6.0 measurements; Windows and Linux rows retain v0.4.0 measurements. Linux and macOS Metal times are medians of two runs; Windows and macOS CPU times are single runs. With all 40 physical Xeon cores on Linux (`--cpu-threads 40`, v0.4.0), CPU FP32 finishes in **31.72 s** (10.5×) and CPU FP64 finishes in **29.72 s** (13.3×). Speedups compare matching precision against the official ANTs baseline on the same machine.
 - **Quality evaluation**: saved transforms from Linux, macOS, and the official ANTs baselines are reapplied through a unified CPU FP64 sampler. Windows runs confirm strictly positive forward and inverse Jacobians (`min ≥ 0.161`, zero nonpositive voxels), whole-volume NCC of 0.9176–0.9178, and CUDA inverse-consistency RMS of 0.0231 mm; see [Testing and quality assessment](docs/en/validation.md#native-windows-mri-results) for per-run details and saved-transform reference metrics. Mean landmark error averages post-registration distances across four manually placed corresponding landmarks, and foreground normalized cross-correlation (NCC) is evaluated over fixed-image voxels $\Omega$ above the minimum intensity plus 5% of the intensity range:
 
 ```math
@@ -87,20 +87,20 @@ The Python package, import module, and CLI command are all named `fast_ants` (re
 
 ```bash
 python -m pip wheel . --no-deps -w dist
-python -m pip install ./dist/fast_ants-0.5.0-py3-none-any.whl
+python -m pip install ./dist/fast_ants-0.6.0-py3-none-any.whl
 ```
 
 Install an optional extra to enable GPU acceleration:
 
 ```bash
 # Apple Silicon macOS (Metal via MLX)
-python -m pip install './dist/fast_ants-0.5.0-py3-none-any.whl[metal]'
+python -m pip install './dist/fast_ants-0.6.0-py3-none-any.whl[metal]'
 
 # NVIDIA GPU with CUDA 12.x (CuPy)
-python -m pip install './dist/fast_ants-0.5.0-py3-none-any.whl[cuda]'
+python -m pip install './dist/fast_ants-0.6.0-py3-none-any.whl[cuda]'
 
 # NVIDIA GPU with CUDA 13.x (CuPy)
-python -m pip install './dist/fast_ants-0.5.0-py3-none-any.whl[cuda13]'
+python -m pip install './dist/fast_ants-0.6.0-py3-none-any.whl[cuda13]'
 ```
 
 Install the single CuPy variant matching your CUDA runtime. CPU execution requires only NumPy, NiBabel, and Numba, without any GPU libraries. See [Installation](docs/en/installation.md) for Windows PowerShell commands, editable source installs, and conda environments.

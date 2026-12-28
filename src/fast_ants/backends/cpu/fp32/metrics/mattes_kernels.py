@@ -342,6 +342,68 @@ def _interpolate_interior_noanchor32(data,x0,y0,z0,dx,dy,dz):
 
 
 @njit(cache=True,fastmath=False,inline='always')
+def _interpolate_flat_interior32(data_flat,stride_z,stride_y,x0,y0,z0,dx,dy,dz):
+    """Interior trilinear interpolation using a single flattened base offset."""
+    idx00=z0*stride_z+y0*stride_y+x0
+    idx01=idx00+stride_y
+    idx10=idx00+stride_z
+    idx11=idx10+stride_y
+    c000=data_flat[idx00];c010=data_flat[idx01];c001=data_flat[idx10];c011=data_flat[idx11]
+    a=fma32(data_flat[idx00+1]-c000,dx,c000)
+    b=fma32(data_flat[idx01+1]-c010,dx,c010)
+    c=fma32(data_flat[idx10+1]-c001,dx,c001)
+    d=fma32(data_flat[idx11+1]-c011,dx,c011)
+    lo=fma32(b-a,dy,a);hi=fma32(d-c,dy,c)
+    return fma32(hi-lo,dz,lo)
+
+
+@njit(cache=True,fastmath=False,inline='always')
+def _interpolate_idx_interior32(data_flat,idx00,stride_z,stride_y,dx,dy,dz):
+    """Interior trilinear interpolation from a precomputed flat corner offset."""
+    idx01=idx00+stride_y
+    idx10=idx00+stride_z
+    idx11=idx10+stride_y
+    c000=data_flat[idx00];c010=data_flat[idx01];c001=data_flat[idx10];c011=data_flat[idx11]
+    a=fma32(data_flat[idx00+1]-c000,dx,c000)
+    b=fma32(data_flat[idx01+1]-c010,dx,c010)
+    c=fma32(data_flat[idx10+1]-c001,dx,c001)
+    d=fma32(data_flat[idx11+1]-c011,dx,c011)
+    lo=fma32(b-a,dy,a);hi=fma32(d-c,dy,c)
+    return fma32(hi-lo,dz,lo)
+
+
+@njit(cache=True,fastmath=False,inline='always')
+def _interpolate_idx_anchor32(data_flat,idx00,stride_z,stride_y,dx,dy,dz,anchor):
+    """Anchored interior trilinear interpolation from a precomputed flat corner offset."""
+    idx01=idx00+stride_y
+    idx10=idx00+stride_z
+    idx11=idx10+stride_y
+    c000=data_flat[idx00];c010=data_flat[idx01];c001=data_flat[idx10];c011=data_flat[idx11]
+    a=fma32(data_flat[idx00+1]-c000,dx,c000-anchor)
+    b=fma32(data_flat[idx01+1]-c010,dx,c010-anchor)
+    c=fma32(data_flat[idx10+1]-c001,dx,c001-anchor)
+    d=fma32(data_flat[idx11+1]-c011,dx,c011-anchor)
+    lo=fma32(b-a,dy,a);hi=fma32(d-c,dy,c)
+    return fma32(hi-lo,dz,lo)
+
+
+@njit(cache=True,fastmath=False,inline='always')
+def _interpolate_flat_anchor32(data_flat,stride_z,stride_y,x0,y0,z0,dx,dy,dz,anchor):
+    """Anchored interior trilinear interpolation with a single flattened base offset."""
+    idx00=z0*stride_z+y0*stride_y+x0
+    idx01=idx00+stride_y
+    idx10=idx00+stride_z
+    idx11=idx10+stride_y
+    c000=data_flat[idx00];c010=data_flat[idx01];c001=data_flat[idx10];c011=data_flat[idx11]
+    a=fma32(data_flat[idx00+1]-c000,dx,c000-anchor)
+    b=fma32(data_flat[idx01+1]-c010,dx,c010-anchor)
+    c=fma32(data_flat[idx10+1]-c001,dx,c001-anchor)
+    d=fma32(data_flat[idx11+1]-c011,dx,c011-anchor)
+    lo=fma32(b-a,dy,a);hi=fma32(d-c,dy,c)
+    return fma32(hi-lo,dz,lo)
+
+
+@njit(cache=True,fastmath=False,inline='always')
 def _sample_inside32(data,base,offset):
     x0,x1,dx,vx=_local_axis32(base[0],offset[0],data.shape[2])
     if not vx:return ZERO,False

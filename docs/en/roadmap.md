@@ -12,7 +12,7 @@
 
 Benchmarks on Windows, Linux, and macOS are reported in [Performance measurements](performance.md) and [Testing and quality assessment](validation.md).
 
-## v0.5.0: quality assessment and batch processing
+## Upcoming: quality assessment and batch processing
 
 Current validation focuses on brain MRI. Planned priorities, in order:
 

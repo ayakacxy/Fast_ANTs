@@ -12,7 +12,7 @@
 
 Windows、Linux 与 macOS 平台实测结果见[性能测试](performance.md)和[测试与质量评估](validation.md)。
 
-## v0.5.0：质量评估与批处理
+## 近期计划：质量评估与批处理
 
 当前验证工作聚焦于脑部 MRI，按以下优先级推进：
 

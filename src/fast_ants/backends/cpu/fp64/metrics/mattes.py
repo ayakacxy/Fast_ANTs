@@ -180,6 +180,7 @@ class MattesMetric:
                 dense_shape=self._fused_dense_shape, dense_affine=self._fused_dense_affine,
                 zero_support=self._get_zero_support(), workspace=self._fused_workspace,
                 fixed_values_finite=True,
+                moving_data_finite=bool(np.all(np.isfinite(self.moving.data)) if self._fused_cache_state is None else True),
                 derivative_center=model.center if derivative else None,
                 linear_derivatives=linear_derivatives, translation_derivatives=translation_derivatives)
             if geometric_count == 0:

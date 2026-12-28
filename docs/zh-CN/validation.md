@@ -46,12 +46,12 @@
 
 ## macOS 原始 MRI 结果
 
-[10 线程 macOS 基准](performance.md#macos-metal-与-cpu10-线程)（Metal FP32 取两次运行中位数，CPU 为单次运行）：
+[10 线程 macOS 基准](performance.md#macos-metal-与-cpu10-线程)（v0.6.0；Metal FP32 取两次运行中位数，CPU 为单次运行）：
 
 | 引擎 | 前景 NCC | 平均地标误差 / mm | 双向最小 Jacobian | 最大逆一致性 RMS / mm |
 | --- | ---: | ---: | ---: | ---: |
 | Metal FP32 | 0.662933 | 1.4250 | 0.163746 | 0.023104 |
-| CPU FP32 | 0.664234 | 1.4413 | 0.161197 | 0.024233 |
+| CPU FP32 | 0.664405 | 1.4365 | 0.161357 | 0.023664 |
 | CPU FP64 | 0.664417 | 1.4345 | 0.161804 | 0.023478 |
 | ANTs FP32 | 0.664369 | 1.4315 | 0.160959 | 0.023638 |
 | ANTs FP64 | 0.664417 | 1.4345 | 0.161804 | 0.023478 |
@@ -63,7 +63,7 @@ Metal 的地标 RMS 和最大误差分别为 1.8631 和 3.3924 mm（ANTs FP32 �
 | 正向场作用于逆向场之后 | 0.023104 | 0.023638 | 0.083687 | 0.085717 | 0.400917 | 0.409191 |
 | 逆向场作用于正向场之后 | 0.021096 | 0.021935 | 0.078380 | 0.081582 | 0.472514 | 0.489421 |
 
-逐点误差与运行记录见：[macOS 数据](../assets/benchmarks/v0.4.0-macos-cli-10t.json) · [macOS ANTs 基线](../assets/benchmarks/v0.1.0-native.json)。
+逐点误差与运行记录见：[v0.6.0 macOS 数据](../assets/benchmarks/v0.6.0-macos-cli-10t.json) · [v0.4.0 macOS 数据](../assets/benchmarks/v0.4.0-macos-cli-10t.json) · [macOS ANTs 基线](../assets/benchmarks/v0.1.0-native.json)。
 
 ## 测试分组
 

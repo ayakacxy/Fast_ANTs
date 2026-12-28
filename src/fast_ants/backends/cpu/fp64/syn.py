@@ -79,19 +79,40 @@ def syn_step(fixed, moving, state, *, linear_transform=None, radius=2, gradient_
     if _workspace is not None and not capture:
         # Complete one independent side before reusing scratch for the other.
         # The consumed raw update buffer becomes the composition output.
+        use_fast_pack = (total_variance == 0.0 and _workspace.inverse.packed is not None)
+        outputs = _workspace.next_outputs()
         f_smoothed=smooth_field(forward_metric.update,update_variance,_buffers=_workspace.smoothing)
         fmax=float(maximum_norm(f_smoothed.data,f_smoothed.grid.spacing_xyz))
         ffactor=float(gradient_step/fmax if fmax>0 else gradient_step)
         fscale={'maximum_spacing_scaled_norm':fmax,'scale':ffactor}
-        f_composed=scaled_compose_fields(f_smoothed,ffactor,state.fixed_to_middle,_output=forward_metric.update.data,_valid=_workspace.valid)
+        f_composed=scaled_compose_fields(
+            f_smoothed,ffactor,state.fixed_to_middle,
+            _output=forward_metric.update.data,_valid=_workspace.valid,
+            _packed_output=_workspace.inverse.packed if use_fast_pack else None)
         del f_smoothed
+        if use_fast_pack:
+            fi = invert_field(f_composed,state.fixed_inverse,_workspace=_workspace.inverse,_output=outputs[0],
+                              _outer_already_packed=True,_return_packed_output=True)
+            _workspace.inverse.packed,_workspace.inverse.packed_cur=_workspace.inverse.packed_cur,_workspace.inverse.packed
+            ff = invert_field(fi.field,f_composed,_workspace=_workspace.inverse,_output=outputs[1],
+                              _outer_already_packed=True)
         m_smoothed=smooth_field(reverse_metric.update,update_variance,_buffers=_workspace.smoothing)
         mmax=float(maximum_norm(m_smoothed.data,m_smoothed.grid.spacing_xyz))
         mfactor=float(gradient_step/mmax if mmax>0 else gradient_step)
         mscale={'maximum_spacing_scaled_norm':mmax,'scale':mfactor}
-        m_composed=scaled_compose_fields(m_smoothed,mfactor,state.moving_to_middle,_output=reverse_metric.update.data,_valid=_workspace.valid)
+        m_composed=scaled_compose_fields(
+            m_smoothed,mfactor,state.moving_to_middle,
+            _output=reverse_metric.update.data,_valid=_workspace.valid,
+            _packed_output=_workspace.inverse.packed if use_fast_pack else None)
         del m_smoothed,forward_metric,reverse_metric,fmid,mmid,fmask,mmask
+        if use_fast_pack:
+            mi = invert_field(m_composed,state.moving_inverse,_workspace=_workspace.inverse,_output=outputs[2],
+                              _outer_already_packed=True,_return_packed_output=True)
+            _workspace.inverse.packed,_workspace.inverse.packed_cur=_workspace.inverse.packed_cur,_workspace.inverse.packed
+            mf = invert_field(mi.field,m_composed,_workspace=_workspace.inverse,_output=outputs[3],
+                              _outer_already_packed=True)
     else:
+        use_fast_pack = False
         f_smoothed = smooth_field(forward_metric.update,update_variance)
         m_smoothed = smooth_field(reverse_metric.update,update_variance)
         forward_value,reverse_value=forward_metric.value,reverse_metric.value
@@ -115,12 +136,13 @@ def syn_step(fixed, moving, state, *, linear_transform=None, radius=2, gradient_
     # Preserve all four source inversions. Internal sequential registration
     # can reuse scratch and alternate output batches; public/captured calls
     # retain fresh arrays so earlier results remain independently owned.
-    workspace=_InversionWorkspace(state.grid.shape_zyx) if _workspace is None else _workspace.inverse
-    outputs=[None]*4 if _workspace is None or capture else _workspace.next_outputs()
-    fi = invert_field(f_total,state.fixed_inverse,_workspace=workspace,_output=outputs[0])
-    ff = invert_field(fi.field,f_total,_workspace=workspace,_output=outputs[1])
-    mi = invert_field(m_total,state.moving_inverse,_workspace=workspace,_output=outputs[2])
-    mf = invert_field(mi.field,m_total,_workspace=workspace,_output=outputs[3])
+    if not use_fast_pack:
+        workspace=_InversionWorkspace(state.grid.shape_zyx) if _workspace is None else _workspace.inverse
+        outputs=[None]*4 if _workspace is None or capture else outputs
+        fi = invert_field(f_total,state.fixed_inverse,_workspace=workspace,_output=outputs[0])
+        ff = invert_field(fi.field,f_total,_workspace=workspace,_output=outputs[1])
+        mi = invert_field(m_total,state.moving_inverse,_workspace=workspace,_output=outputs[2])
+        mf = invert_field(mi.field,m_total,_workspace=workspace,_output=outputs[3])
     next_state = SyNState(ff.field,fi.field,mf.field,mi.field)
     value = .5*(forward_value+reverse_value)
     details = {'forward_value':forward_value,'reverse_value':reverse_value,

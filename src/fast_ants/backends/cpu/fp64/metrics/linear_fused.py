@@ -15,6 +15,11 @@ from numba import get_num_threads, njit, prange
 from fast_ants.backends.cpu.fp64.metrics.mattes_kernels import _mattes_finish
 from fast_ants.backends.cpu.fp64.metrics.mattes_kernels import cubic_bspline
 from fast_ants.backends.cpu.fp64.metrics.mattes_kernels import cubic_bspline_derivative
+from fast_ants.backends.cpu.fp64.metrics.parzen64 import (
+    derivative_add_slots4_p6_f64,
+    derivative_add_slots4_p12_f64,
+    parzen_value_add4_f64,
+)
 from fast_ants.backends.cpu.fp64.sampling_kernels import inside
 from fast_ants.backends.cpu.fp64.sampling_kernels import linear_value
 from fast_ants.core.arithmetic64 import fma64
@@ -22,6 +27,10 @@ from fast_ants.core.arithmetic64 import fma64
 
 _PARALLEL_SAMPLES = 16384
 _HISTOGRAM_TILE = 32768
+_BRICK_X = 16
+_BRICK_Y = 8
+_BRICK_Z = 8
+_INV6_64 = 1.0 / 6.0
 
 
 @njit(cache=True, fastmath=False)
@@ -669,17 +678,88 @@ def _fast_floor64(x):
     return w - 1 if x < float(w) else w
 
 
-@njit(cache=True, fastmath={"contract"}, inline="always")
+@njit(cache=True, fastmath=False, inline="always")
 def _linear_interior64(data, x, y, z):
     x0, y0, z0 = _fast_floor64(x), _fast_floor64(y), _fast_floor64(z)
     x1, y1, z1 = x0 + 1, y0 + 1, z0 + 1
     dx, dy, dz = x - x0, y - y0, z - z0
-    a = data[z0, y0, x0] + (data[z0, y0, x1] - data[z0, y0, x0]) * dx
-    b = data[z0, y1, x0] + (data[z0, y1, x1] - data[z0, y1, x0]) * dx
-    c = data[z1, y0, x0] + (data[z1, y0, x1] - data[z1, y0, x0]) * dx
-    d = data[z1, y1, x0] + (data[z1, y1, x1] - data[z1, y1, x0]) * dx
-    lower, upper = a + (b - a) * dy, c + (d - c) * dy
-    return lower + (upper - lower) * dz
+    a0, b0 = data[z0, y0, x0], data[z0, y1, x0]
+    c0, d0 = data[z1, y0, x0], data[z1, y1, x0]
+    a = fma64(data[z0, y0, x1] - a0, dx, a0)
+    b = fma64(data[z0, y1, x1] - b0, dx, b0)
+    c = fma64(data[z1, y0, x1] - c0, dx, c0)
+    d = fma64(data[z1, y1, x1] - d0, dx, d0)
+    lower, upper = fma64(b - a, dy, a), fma64(d - c, dy, c)
+    return fma64(upper - lower, dz, lower)
+
+
+@njit(cache=True, fastmath=False, inline="always")
+def _linear_flat_interior64(data_flat, stride_z, stride_y, x, y, z):
+    x0, y0, z0 = _fast_floor64(x), _fast_floor64(y), _fast_floor64(z)
+    dx, dy, dz = x - x0, y - y0, z - z0
+    idx00 = z0 * stride_z + y0 * stride_y + x0
+    idx01 = idx00 + stride_y
+    idx10 = idx00 + stride_z
+    idx11 = idx10 + stride_y
+    a0, b0 = data_flat[idx00], data_flat[idx01]
+    c0, d0 = data_flat[idx10], data_flat[idx11]
+    a = fma64(data_flat[idx00 + 1] - a0, dx, a0)
+    b = fma64(data_flat[idx01 + 1] - b0, dx, b0)
+    c = fma64(data_flat[idx10 + 1] - c0, dx, c0)
+    d = fma64(data_flat[idx11 + 1] - d0, dx, d0)
+    lower, upper = fma64(b - a, dy, a), fma64(d - c, dy, c)
+    return fma64(upper - lower, dz, lower)
+
+
+@njit(cache=True, fastmath=False, inline="always")
+def _linear_idx_interior64(data_flat, idx00, stride_z, stride_y, dx, dy, dz):
+    idx01 = idx00 + stride_y
+    idx10 = idx00 + stride_z
+    idx11 = idx10 + stride_y
+    a0, b0 = data_flat[idx00], data_flat[idx01]
+    c0, d0 = data_flat[idx10], data_flat[idx11]
+    a = fma64(data_flat[idx00 + 1] - a0, dx, a0)
+    b = fma64(data_flat[idx01 + 1] - b0, dx, b0)
+    c = fma64(data_flat[idx10 + 1] - c0, dx, c0)
+    d = fma64(data_flat[idx11 + 1] - d0, dx, d0)
+    lower, upper = fma64(b - a, dy, a), fma64(d - c, dy, c)
+    return fma64(upper - lower, dz, lower)
+
+
+@njit(cache=True, fastmath=False, inline="always")
+def _gradient_idx_interior64(data_flat, stride_z, stride_y, idx00, dx, dy, dz,
+                             inv_sp0, inv_sp1, inv_sp2,
+                             s00, s10, s20, s01, s11, s21, s02, s12, s22):
+    px0 = dx + s00; py0 = dy + s10; pz0 = dz + s20
+    wpx = _fast_floor64(px0); wpy = _fast_floor64(py0); wpz = _fast_floor64(pz0)
+    vp0 = _linear_idx_interior64(data_flat, idx00 + wpz * stride_z + wpy * stride_y + wpx,
+                                 stride_z, stride_y, px0 - wpx, py0 - wpy, pz0 - wpz)
+    mx0 = dx - s00; my0 = dy - s10; mz0 = dz - s20
+    wmx = _fast_floor64(mx0); wmy = _fast_floor64(my0); wmz = _fast_floor64(mz0)
+    vm0 = _linear_idx_interior64(data_flat, idx00 + wmz * stride_z + wmy * stride_y + wmx,
+                                 stride_z, stride_y, mx0 - wmx, my0 - wmy, mz0 - wmz)
+    g0 = (vp0 - vm0) * inv_sp0
+
+    px1 = dx + s01; py1 = dy + s11; pz1 = dz + s21
+    wpx = _fast_floor64(px1); wpy = _fast_floor64(py1); wpz = _fast_floor64(pz1)
+    vp1 = _linear_idx_interior64(data_flat, idx00 + wpz * stride_z + wpy * stride_y + wpx,
+                                 stride_z, stride_y, px1 - wpx, py1 - wpy, pz1 - wpz)
+    mx1 = dx - s01; my1 = dy - s11; mz1 = dz - s21
+    wmx = _fast_floor64(mx1); wmy = _fast_floor64(my1); wmz = _fast_floor64(mz1)
+    vm1 = _linear_idx_interior64(data_flat, idx00 + wmz * stride_z + wmy * stride_y + wmx,
+                                 stride_z, stride_y, mx1 - wmx, my1 - wmy, mz1 - wmz)
+    g1 = (vp1 - vm1) * inv_sp1
+
+    px2 = dx + s02; py2 = dy + s12; pz2 = dz + s22
+    wpx = _fast_floor64(px2); wpy = _fast_floor64(py2); wpz = _fast_floor64(pz2)
+    vp2 = _linear_idx_interior64(data_flat, idx00 + wpz * stride_z + wpy * stride_y + wpx,
+                                 stride_z, stride_y, px2 - wpx, py2 - wpy, pz2 - wpz)
+    mx2 = dx - s02; my2 = dy - s12; mz2 = dz - s22
+    wmx = _fast_floor64(mx2); wmy = _fast_floor64(my2); wmz = _fast_floor64(mz2)
+    vm2 = _linear_idx_interior64(data_flat, idx00 + wmz * stride_z + wmy * stride_y + wmx,
+                                 stride_z, stride_y, mx2 - wmx, my2 - wmy, mz2 - wmz)
+    g2 = (vp2 - vm2) * inv_sp2
+    return g0, g1, g2
 
 
 @njit(cache=True, fastmath=False, inline="always")
@@ -743,13 +823,13 @@ def _parzen_deriv_add64(joint, derivative, fb, mbin, moving_term, skip_zero, P, 
 
 
 class MattesWorkspace64:
-    """Reusable streaming FP64 Mattes workspace with bounded chunk count (<= 64)."""
+    """Reusable streaming FP64 Mattes workspace with bounded chunk count."""
 
     def __init__(self, count, bins, max_parameters=12):
         self.count = int(count)
         self.bins = int(bins)
         self.max_parameters = int(max_parameters)
-        target = min(256, max(get_num_threads() * 4, 32))
+        target = min(256, max(get_num_threads() * 12, 64))
         self.block = max(4096, (self.count + target - 1) // target)
         self.chunks = max(1, (self.count + self.block - 1) // self.block)
         self.partial_joint = np.empty((self.chunks, self.bins, self.bins), np.float64)
@@ -1565,6 +1645,810 @@ def _stream_deriv_chunk64(
     return geometric, valid, bad_mapped, bad_values, bad_derivative
 
 
+@njit(cache=True, fastmath=False, inline="always")
+def _bspline_val4_64(f):
+    omf = 1.0 - f
+    omf2 = omf * omf
+    f2 = f * f
+    w0 = (omf2 * omf) * _INV6_64
+    w1 = fma64(f2, fma64(3.0, f, -6.0), 4.0) * _INV6_64
+    w2 = fma64(omf2, fma64(3.0, omf, -6.0), 4.0) * _INV6_64
+    w3 = (f2 * f) * _INV6_64
+    return w0, w1, w2, w3
+
+
+@njit(cache=True, fastmath=False, inline="always")
+def _bspline_val_and_deriv4_64(f):
+    omf = 1.0 - f
+    omf2 = omf * omf
+    f2 = f * f
+    w0 = (omf2 * omf) * _INV6_64
+    w1 = fma64(f2, fma64(3.0, f, -6.0), 4.0) * _INV6_64
+    w2 = fma64(omf2, fma64(3.0, omf, -6.0), 4.0) * _INV6_64
+    w3 = (f2 * f) * _INV6_64
+    dw0 = 0.5 * omf2
+    dw1 = fma64(-1.5, f2, 2.0 * f)
+    dw2 = fma64(1.5, omf2, -2.0 * omf)
+    dw3 = -0.5 * f2
+    return w0, w1, w2, w3, dw0, dw1, dw2, dw3
+
+
+@njit(cache=True, fastmath=False, inline="always")
+def _brick_bounds64(x0, x1, y0, y1, z0, z1, a00, a01, a02, a10, a11, a12, a20, a21, a22, b0, b1, b2):
+    ex = float(x1 - 1 - x0)
+    ey = float(y1 - 1 - y0)
+    ez = float(z1 - 1 - z0)
+    fx0 = float(x0)
+    fy0 = float(y0)
+    fz0 = float(z0)
+    c0 = b0 + a00 * fx0 + a01 * fy0 + a02 * fz0
+    c1 = b1 + a10 * fx0 + a11 * fy0 + a12 * fz0
+    c2 = b2 + a20 * fx0 + a21 * fy0 + a22 * fz0
+    lo0 = c0 + min(0.0, a00 * ex) + min(0.0, a01 * ey) + min(0.0, a02 * ez)
+    hi0 = c0 + max(0.0, a00 * ex) + max(0.0, a01 * ey) + max(0.0, a02 * ez)
+    lo1 = c1 + min(0.0, a10 * ex) + min(0.0, a11 * ey) + min(0.0, a12 * ez)
+    hi1 = c1 + max(0.0, a10 * ex) + max(0.0, a11 * ey) + max(0.0, a12 * ez)
+    lo2 = c2 + min(0.0, a20 * ex) + min(0.0, a21 * ey) + min(0.0, a22 * ez)
+    hi2 = c2 + max(0.0, a20 * ex) + max(0.0, a21 * ey) + max(0.0, a22 * ez)
+    safe = (
+        math.isfinite(lo0) and math.isfinite(hi0)
+        and math.isfinite(lo1) and math.isfinite(hi1)
+        and math.isfinite(lo2) and math.isfinite(hi2)
+        and abs(lo0) <= 1e12 and abs(hi0) <= 1e12
+        and abs(lo1) <= 1e12 and abs(hi1) <= 1e12
+        and abs(lo2) <= 1e12 and abs(hi2) <= 1e12
+    )
+    return safe, lo0, hi0, lo1, hi1, lo2, hi2
+
+
+@njit(cache=True, fastmath=False, error_model='numpy')
+def _value_brick_interior_z64(
+    data_flat, stride_z, stride_y, zero_flat, fixed_bins, dnx, dny,
+    x0, x1, y0, y1, z0, z1, a00, a01, a02, a10, a11, a12, a20, a21, a22, b0, b1, b2,
+    bins, moving_min, moving_max, inv_width, moving_norm_min,
+    zero_in_range, joint, counts, zero_counts,
+):
+    plane = dny * dnx
+    valid = 0
+    for z in range(z0, z1):
+        zix = b0 + a02 * z; ziy = b1 + a12 * z; ziz = b2 + a22 * z
+        z_off = z * plane
+        for y in range(y0, y1):
+            rix0 = zix + a01 * y; riy0 = ziy + a11 * y; riz0 = ziz + a21 * y
+            row_n = z_off + y * dnx
+            for x in range(x0, x1):
+                ix = rix0 + a00 * x
+                iy = riy0 + a10 * x
+                iz = riz0 + a20 * x
+                bx = _fast_floor64(ix); by = _fast_floor64(iy); bz = _fast_floor64(iz)
+                idx00 = bz * stride_z + by * stride_y + bx
+                if zero_flat[idx00]:
+                    if zero_in_range:
+                        zero_counts[int(fixed_bins[row_n + x])] += 1
+                        valid += 1
+                    continue
+                pixel = _linear_idx_interior64(data_flat, idx00, stride_z, stride_y, ix - bx, iy - by, iz - bz)
+                if moving_min <= pixel <= moving_max:
+                    fb = int(fixed_bins[row_n + x])
+                    term = pixel * inv_width - moving_norm_min
+                    mbin = min(max(int(term), 2), bins - 3)
+                    f = term - mbin
+                    counts[fb] += 1
+                    valid += 1
+                    if 0.0 <= f < 1.0:
+                        w0, w1, w2, w3 = _bspline_val4_64(f)
+                        parzen_value_add4_f64(joint, fb, mbin, w0, w1, w2, w3)
+                    else:
+                        for j in range(mbin - 1, mbin + 3):
+                            joint[fb, j] += cubic_bspline(j - term)
+    return valid
+
+
+@njit(cache=True, fastmath=False, error_model='numpy')
+def _value_brick_interior_nz64(
+    data_flat, stride_z, stride_y, fixed_bins, dnx, dny,
+    x0, x1, y0, y1, z0, z1, a00, a01, a02, a10, a11, a12, a20, a21, a22, b0, b1, b2,
+    bins, moving_min, moving_max, inv_width, moving_norm_min,
+    joint, counts,
+):
+    plane = dny * dnx
+    valid = 0
+    for z in range(z0, z1):
+        zix = b0 + a02 * z; ziy = b1 + a12 * z; ziz = b2 + a22 * z
+        z_off = z * plane
+        for y in range(y0, y1):
+            rix0 = zix + a01 * y; riy0 = ziy + a11 * y; riz0 = ziz + a21 * y
+            row_n = z_off + y * dnx
+            for x in range(x0, x1):
+                ix = rix0 + a00 * x
+                iy = riy0 + a10 * x
+                iz = riz0 + a20 * x
+                pixel = _linear_flat_interior64(data_flat, stride_z, stride_y, ix, iy, iz)
+                if moving_min <= pixel <= moving_max:
+                    fb = int(fixed_bins[row_n + x])
+                    term = pixel * inv_width - moving_norm_min
+                    mbin = min(max(int(term), 2), bins - 3)
+                    f = term - mbin
+                    counts[fb] += 1
+                    valid += 1
+                    if 0.0 <= f < 1.0:
+                        w0, w1, w2, w3 = _bspline_val4_64(f)
+                        parzen_value_add4_f64(joint, fb, mbin, w0, w1, w2, w3)
+                    else:
+                        for j in range(mbin - 1, mbin + 3):
+                            joint[fb, j] += cubic_bspline(j - term)
+    return valid
+
+
+@njit(cache=True, fastmath=False, error_model='numpy')
+def _deriv_brick_affine12_64(
+    data_flat, stride_z, stride_y, zero_flat, has_zero, zero_in_range,
+    fixed_bins, dnx, dny, x0, x1, y0, y1, z0, z1,
+    a00, a01, a02, a10, a11, a12, a20, a21, a22, b0, b1, b2,
+    da00, da01, da02, da03, da10, da11, da12, da13, da20, da21, da22, da23,
+    s00, s10, s20, s01, s11, s21, s02, s12, s22, inv_sp0, inv_sp1, inv_sp2,
+    bins, moving_min, moving_max, inv_width, moving_norm_min,
+    pgrad, joint, counts, derivative, zero_counts,
+):
+    plane = dny * dnx
+    valid = 0
+    bad_derivative = False
+    for z in range(z0, z1):
+        zix = b0 + a02 * z; ziy = b1 + a12 * z; ziz = b2 + a22 * z
+        zlr0 = da03 + da02 * z; zlr1 = da13 + da12 * z; zlr2 = da23 + da22 * z
+        z_off = z * plane
+        for y in range(y0, y1):
+            rix0 = zix + a01 * y; riy0 = ziy + a11 * y; riz0 = ziz + a21 * y
+            rlr0 = zlr0 + da01 * y; rlr1 = zlr1 + da11 * y; rlr2 = zlr2 + da21 * y
+            row_n = z_off + y * dnx
+            for x in range(x0, x1):
+                ix = rix0 + a00 * x
+                iy = riy0 + a10 * x
+                iz = riz0 + a20 * x
+                bx = _fast_floor64(ix); by = _fast_floor64(iy); bz = _fast_floor64(iz)
+                idx00 = bz * stride_z + by * stride_y + bx
+                if has_zero and zero_flat[idx00]:
+                    if zero_in_range:
+                        zero_counts[int(fixed_bins[row_n + x])] += 1
+                        valid += 1
+                    continue
+                pixel = _linear_idx_interior64(data_flat, idx00, stride_z, stride_y, ix - bx, iy - by, iz - bz)
+                if pixel < moving_min or pixel > moving_max:
+                    continue
+                fb = int(fixed_bins[row_n + x])
+                g0, g1, g2 = _gradient_idx_interior64(
+                    data_flat, stride_z, stride_y, idx00, ix - bx, iy - by, iz - bz,
+                    inv_sp0, inv_sp1, inv_sp2,
+                    s00, s10, s20, s01, s11, s21, s02, s12, s22,
+                )
+                skip_zero = (g0 == 0.0 and g1 == 0.0 and g2 == 0.0)
+                if not skip_zero:
+                    lr0 = rlr0 + da00 * x; lr1 = rlr1 + da10 * x; lr2 = rlr2 + da20 * x
+                    pgrad[0] = g0 * lr0; pgrad[1] = g0 * lr1; pgrad[2] = g0 * lr2
+                    pgrad[3] = g1 * lr0; pgrad[4] = g1 * lr1; pgrad[5] = g1 * lr2
+                    pgrad[6] = g2 * lr0; pgrad[7] = g2 * lr1; pgrad[8] = g2 * lr2
+                    pgrad[9] = g0;       pgrad[10] = g1;      pgrad[11] = g2
+                    if not (abs(g0) < 1e150 and abs(g1) < 1e150 and abs(g2) < 1e150):
+                        for p in range(12):
+                            if not math.isfinite(pgrad[p]):
+                                bad_derivative = True
+                term = pixel * inv_width - moving_norm_min
+                mbin = min(max(int(term), 2), bins - 3)
+                f = term - mbin
+                counts[fb] += 1
+                valid += 1
+                if 0.0 <= f < 1.0:
+                    w0, w1, w2, w3, dw0, dw1, dw2, dw3 = _bspline_val_and_deriv4_64(f)
+                    parzen_value_add4_f64(joint, fb, mbin, w0, w1, w2, w3)
+                    if not skip_zero:
+                        derivative_add_slots4_p12_f64(derivative, pgrad, fb, mbin, dw0, dw1, dw2, dw3)
+                else:
+                    for j in range(mbin - 1, mbin + 3):
+                        arg = j - term
+                        joint[fb, j] += cubic_bspline(arg)
+                        if not skip_zero:
+                            dw = cubic_bspline_derivative(arg)
+                            for p in range(12):
+                                derivative[fb, j, p] += pgrad[p] * dw
+    return valid, bad_derivative
+
+
+@njit(cache=True, fastmath=False, error_model='numpy')
+def _deriv_brick_rigid6_64(
+    data_flat, stride_z, stride_y, zero_flat, has_zero, zero_in_range,
+    fixed_bins, dnx, dny, x0, x1, y0, y1, z0, z1,
+    a00, a01, a02, a10, a11, a12, a20, a21, a22, b0, b1, b2,
+    da00, da01, da02, da03, da10, da11, da12, da13, da20, da21, da22, da23,
+    s00, s10, s20, s01, s11, s21, s02, s12, s22, inv_sp0, inv_sp1, inv_sp2,
+    linear_derivatives, translation_derivatives,
+    bins, moving_min, moving_max, inv_width, moving_norm_min,
+    pgrad, joint, counts, derivative, zero_counts,
+):
+    a0_00, a0_01, a0_02 = linear_derivatives[0, 0, 0], linear_derivatives[0, 0, 1], linear_derivatives[0, 0, 2]
+    a0_10, a0_11, a0_12 = linear_derivatives[0, 1, 0], linear_derivatives[0, 1, 1], linear_derivatives[0, 1, 2]
+    a0_20, a0_21, a0_22 = linear_derivatives[0, 2, 0], linear_derivatives[0, 2, 1], linear_derivatives[0, 2, 2]
+    t0_0, t0_1, t0_2 = translation_derivatives[0, 0], translation_derivatives[0, 1], translation_derivatives[0, 2]
+    a1_00, a1_01, a1_02 = linear_derivatives[1, 0, 0], linear_derivatives[1, 0, 1], linear_derivatives[1, 0, 2]
+    a1_10, a1_11, a1_12 = linear_derivatives[1, 1, 0], linear_derivatives[1, 1, 1], linear_derivatives[1, 1, 2]
+    a1_20, a1_21, a1_22 = linear_derivatives[1, 2, 0], linear_derivatives[1, 2, 1], linear_derivatives[1, 2, 2]
+    t1_0, t1_1, t1_2 = translation_derivatives[1, 0], translation_derivatives[1, 1], translation_derivatives[1, 2]
+    a2_00, a2_01, a2_02 = linear_derivatives[2, 0, 0], linear_derivatives[2, 0, 1], linear_derivatives[2, 0, 2]
+    a2_10, a2_11, a2_12 = linear_derivatives[2, 1, 0], linear_derivatives[2, 1, 1], linear_derivatives[2, 1, 2]
+    a2_20, a2_21, a2_22 = linear_derivatives[2, 2, 0], linear_derivatives[2, 2, 1], linear_derivatives[2, 2, 2]
+    t2_0, t2_1, t2_2 = translation_derivatives[2, 0], translation_derivatives[2, 1], translation_derivatives[2, 2]
+    plane = dny * dnx
+    valid = 0
+    bad_derivative = False
+    for z in range(z0, z1):
+        zix = b0 + a02 * z; ziy = b1 + a12 * z; ziz = b2 + a22 * z
+        zlr0 = da03 + da02 * z; zlr1 = da13 + da12 * z; zlr2 = da23 + da22 * z
+        z_off = z * plane
+        for y in range(y0, y1):
+            rix0 = zix + a01 * y; riy0 = ziy + a11 * y; riz0 = ziz + a21 * y
+            rlr0 = zlr0 + da01 * y; rlr1 = zlr1 + da11 * y; rlr2 = zlr2 + da21 * y
+            row_n = z_off + y * dnx
+            for x in range(x0, x1):
+                ix = rix0 + a00 * x
+                iy = riy0 + a10 * x
+                iz = riz0 + a20 * x
+                bx = _fast_floor64(ix); by = _fast_floor64(iy); bz = _fast_floor64(iz)
+                idx00 = bz * stride_z + by * stride_y + bx
+                if has_zero and zero_flat[idx00]:
+                    if zero_in_range:
+                        zero_counts[int(fixed_bins[row_n + x])] += 1
+                        valid += 1
+                    continue
+                pixel = _linear_idx_interior64(data_flat, idx00, stride_z, stride_y, ix - bx, iy - by, iz - bz)
+                if pixel < moving_min or pixel > moving_max:
+                    continue
+                fb = int(fixed_bins[row_n + x])
+                g0, g1, g2 = _gradient_idx_interior64(
+                    data_flat, stride_z, stride_y, idx00, ix - bx, iy - by, iz - bz,
+                    inv_sp0, inv_sp1, inv_sp2,
+                    s00, s10, s20, s01, s11, s21, s02, s12, s22,
+                )
+                skip_zero = (g0 == 0.0 and g1 == 0.0 and g2 == 0.0)
+                if not skip_zero:
+                    lr0 = rlr0 + da00 * x; lr1 = rlr1 + da10 * x; lr2 = rlr2 + da20 * x
+                    sp0 = fma64(a0_02, lr2, fma64(a0_01, lr1, fma64(a0_00, lr0, t0_0)))
+                    sp1 = fma64(a0_12, lr2, fma64(a0_11, lr1, fma64(a0_10, lr0, t0_1)))
+                    sp2 = fma64(a0_22, lr2, fma64(a0_21, lr1, fma64(a0_20, lr0, t0_2)))
+                    p0 = fma64(g2, sp2, fma64(g1, sp1, fma64(g0, sp0, 0.0)))
+                    sp0 = fma64(a1_02, lr2, fma64(a1_01, lr1, fma64(a1_00, lr0, t1_0)))
+                    sp1 = fma64(a1_12, lr2, fma64(a1_11, lr1, fma64(a1_10, lr0, t1_1)))
+                    sp2 = fma64(a1_22, lr2, fma64(a1_21, lr1, fma64(a1_20, lr0, t1_2)))
+                    p1 = fma64(g2, sp2, fma64(g1, sp1, fma64(g0, sp0, 0.0)))
+                    sp0 = fma64(a2_02, lr2, fma64(a2_01, lr1, fma64(a2_00, lr0, t2_0)))
+                    sp1 = fma64(a2_12, lr2, fma64(a2_11, lr1, fma64(a2_10, lr0, t2_1)))
+                    sp2 = fma64(a2_22, lr2, fma64(a2_21, lr1, fma64(a2_20, lr0, t2_2)))
+                    p2 = fma64(g2, sp2, fma64(g1, sp1, fma64(g0, sp0, 0.0)))
+                    pgrad[0] = p0; pgrad[1] = p1; pgrad[2] = p2
+                    pgrad[3] = g0; pgrad[4] = g1; pgrad[5] = g2
+                    if not (math.isfinite(p0) and math.isfinite(p1) and math.isfinite(p2)
+                            and math.isfinite(g0) and math.isfinite(g1) and math.isfinite(g2)):
+                        bad_derivative = True
+                term = pixel * inv_width - moving_norm_min
+                mbin = min(max(int(term), 2), bins - 3)
+                f = term - mbin
+                counts[fb] += 1
+                valid += 1
+                if 0.0 <= f < 1.0:
+                    w0, w1, w2, w3, dw0, dw1, dw2, dw3 = _bspline_val_and_deriv4_64(f)
+                    parzen_value_add4_f64(joint, fb, mbin, w0, w1, w2, w3)
+                    if not skip_zero:
+                        derivative_add_slots4_p6_f64(derivative, pgrad, fb, mbin, dw0, dw1, dw2, dw3)
+                else:
+                    for j in range(mbin - 1, mbin + 3):
+                        arg = j - term
+                        joint[fb, j] += cubic_bspline(arg)
+                        if not skip_zero:
+                            dw = cubic_bspline_derivative(arg)
+                            for p in range(6):
+                                derivative[fb, j, p] += pgrad[p] * dw
+    return valid, bad_derivative
+
+
+@njit(cache=True, fastmath=False, error_model='numpy')
+def _value_chunk_bricks64(
+    data, data_flat, fixed_bins, dnz, dny, dnx, a_idx, b_idx,
+    bins, moving_min, moving_max, moving_width, inv_width, moving_norm_min,
+    zero_support, zero_flat, zero_in_range, zero_mbin, zero_weights,
+    b_start, b_end, nbx, nby, joint, counts,
+):
+    joint.fill(0.0)
+    counts.fill(0)
+    zero_counts = np.zeros(bins, np.int64)
+    has_zero = zero_support.size > 0
+    nz, ny, nx = data.shape
+    stride_y = nx
+    stride_z = ny * nx
+    plane = dny * dnx
+    a00, a01, a02 = a_idx[0, 0], a_idx[0, 1], a_idx[0, 2]
+    a10, a11, a12 = a_idx[1, 0], a_idx[1, 1], a_idx[1, 2]
+    a20, a21, a22 = a_idx[2, 0], a_idx[2, 1], a_idx[2, 2]
+    b0, b1, b2 = b_idx[0], b_idx[1], b_idx[2]
+    nxy = nbx * nby
+    geometric = 0
+    valid = 0
+    nx_hi = float(nx - 1) - 1e-6
+    ny_hi = float(ny - 1) - 1e-6
+    nz_hi = float(nz - 1) - 1e-6
+    nx_out = float(nx) - 0.5
+    ny_out = float(ny) - 0.5
+    nz_out = float(nz) - 0.5
+    for b in range(b_start, b_end):
+        bz = b // nxy
+        rem = b - bz * nxy
+        by = rem // nbx
+        bx = rem - by * nbx
+        z0 = bz * _BRICK_Z; z1 = min(z0 + _BRICK_Z, dnz)
+        y0 = by * _BRICK_Y; y1 = min(y0 + _BRICK_Y, dny)
+        x0 = bx * _BRICK_X; x1 = min(x0 + _BRICK_X, dnx)
+        safe, lo0, hi0, lo1, hi1, lo2, hi2 = _brick_bounds64(
+            x0, x1, y0, y1, z0, z1, a00, a01, a02, a10, a11, a12, a20, a21, a22, b0, b1, b2
+        )
+        if safe:
+            if hi0 < -0.5 or lo0 >= nx_out or hi1 < -0.5 or lo1 >= ny_out or hi2 < -0.5 or lo2 >= nz_out:
+                continue
+            if lo0 >= 1e-6 and hi0 <= nx_hi and lo1 >= 1e-6 and hi1 <= ny_hi and lo2 >= 1e-6 and hi2 <= nz_hi:
+                geometric += (z1 - z0) * (y1 - y0) * (x1 - x0)
+                if has_zero:
+                    valid += _value_brick_interior_z64(
+                        data_flat, stride_z, stride_y, zero_flat, fixed_bins, dnx, dny,
+                        x0, x1, y0, y1, z0, z1, a00, a01, a02, a10, a11, a12, a20, a21, a22, b0, b1, b2,
+                        bins, moving_min, moving_max, inv_width, moving_norm_min,
+                        zero_in_range, joint, counts, zero_counts,
+                    )
+                else:
+                    valid += _value_brick_interior_nz64(
+                        data_flat, stride_z, stride_y, fixed_bins, dnx, dny,
+                        x0, x1, y0, y1, z0, z1, a00, a01, a02, a10, a11, a12, a20, a21, a22, b0, b1, b2,
+                        bins, moving_min, moving_max, inv_width, moving_norm_min,
+                        joint, counts,
+                    )
+                continue
+        for z in range(z0, z1):
+            zix = b0 + a02 * z; ziy = b1 + a12 * z; ziz = b2 + a22 * z
+            z_off = z * plane
+            for y in range(y0, y1):
+                rix0 = zix + a01 * y; riy0 = ziy + a11 * y; riz0 = ziz + a21 * y
+                row_n = z_off + y * dnx
+                for x in range(x0, x1):
+                    ix = rix0 + a00 * x
+                    iy = riy0 + a10 * x
+                    iz = riz0 + a20 * x
+                    if 0.0 <= ix < nx - 1 and 0.0 <= iy < ny - 1 and 0.0 <= iz < nz - 1:
+                        bx_ = int(ix); by_ = int(iy); bz_ = int(iz)
+                        idx00 = bz_ * stride_z + by_ * stride_y + bx_
+                        geometric += 1
+                        if has_zero and zero_flat[idx00]:
+                            if zero_in_range:
+                                zero_counts[int(fixed_bins[row_n + x])] += 1
+                                valid += 1
+                            continue
+                        pixel = _linear_idx_interior64(data_flat, idx00, stride_z, stride_y, ix - bx_, iy - by_, iz - bz_)
+                        if moving_min <= pixel <= moving_max:
+                            fb = int(fixed_bins[row_n + x])
+                            term = pixel * inv_width - moving_norm_min
+                            mbin = min(max(int(term), 2), bins - 3)
+                            f = term - mbin
+                            counts[fb] += 1
+                            valid += 1
+                            if 0.0 <= f < 1.0:
+                                w0, w1, w2, w3 = _bspline_val4_64(f)
+                                parzen_value_add4_f64(joint, fb, mbin, w0, w1, w2, w3)
+                            else:
+                                for j in range(mbin - 1, mbin + 3):
+                                    joint[fb, j] += cubic_bspline(j - term)
+                    elif inside(ix, iy, iz, nx, ny, nz):
+                        fb = int(fixed_bins[row_n + x])
+                        if has_zero:
+                            ix_ = int(math.floor(ix)); iy_ = int(math.floor(iy)); iz_ = int(math.floor(iz))
+                            if 0 <= ix_ < nx - 1 and 0 <= iy_ < ny - 1 and 0 <= iz_ < nz - 1 and zero_support[iz_, iy_, ix_]:
+                                geometric += 1
+                                if zero_in_range:
+                                    zero_counts[fb] += 1
+                                    valid += 1
+                                continue
+                        pixel = linear_value(data, ix, iy, iz)
+                        geometric += 1
+                        if moving_min <= pixel <= moving_max:
+                            term = pixel / moving_width - moving_norm_min
+                            mbin = min(max(int(term), 2), bins - 3)
+                            counts[fb] += 1
+                            valid += 1
+                            _parzen_value_add64(joint, fb, mbin, term)
+    if has_zero and zero_in_range:
+        for fb in range(bins):
+            zc = zero_counts[fb]
+            if zc > 0:
+                counts[fb] += zc
+                cnt_f = float(zc)
+                for slot in range(4):
+                    joint[fb, zero_mbin - 1 + slot] += cnt_f * zero_weights[slot]
+    return geometric, valid
+
+
+@njit(cache=True, fastmath=False, error_model='numpy')
+def _deriv_chunk_bricks64(
+    data, data_flat, fixed_bins, dnz, dny, dnx, da, a_idx, b_idx,
+    inv_spacing, shift, mx, my, mz,
+    bins, moving_min, moving_max, moving_width, inv_width, moving_norm_min,
+    dcenter, linear_derivatives, translation_derivatives, jacobian_plan,
+    is_affine_plan, is_rigid_unit_t,
+    zero_support, zero_flat, zero_in_range, zero_mbin, zero_weights,
+    b_start, b_end, nbx, nby, joint, counts, derivative,
+):
+    joint.fill(0.0)
+    counts.fill(0)
+    derivative.fill(0.0)
+    zero_counts = np.zeros(bins, np.int64)
+    has_zero = zero_support.size > 0
+    nz, ny, nx = data.shape
+    stride_y = nx
+    stride_z = ny * nx
+    plane = dny * dnx
+    P = linear_derivatives.shape[0]
+    a00, a01, a02 = a_idx[0, 0], a_idx[0, 1], a_idx[0, 2]
+    a10, a11, a12 = a_idx[1, 0], a_idx[1, 1], a_idx[1, 2]
+    a20, a21, a22 = a_idx[2, 0], a_idx[2, 1], a_idx[2, 2]
+    b0, b1, b2 = b_idx[0], b_idx[1], b_idx[2]
+    da00, da01, da02, da03 = da[0, 0], da[0, 1], da[0, 2], da[0, 3] - dcenter[0]
+    da10, da11, da12, da13 = da[1, 0], da[1, 1], da[1, 2], da[1, 3] - dcenter[1]
+    da20, da21, da22, da23 = da[2, 0], da[2, 1], da[2, 2], da[2, 3] - dcenter[2]
+    s00, s10, s20 = shift[0, 0], shift[1, 0], shift[2, 0]
+    s01, s11, s21 = shift[0, 1], shift[1, 1], shift[2, 1]
+    s02, s12, s22 = shift[0, 2], shift[1, 2], shift[2, 2]
+    inv_sp0, inv_sp1, inv_sp2 = inv_spacing[0], inv_spacing[1], inv_spacing[2]
+    grad = np.empty(3, np.float64)
+    pgrad = np.empty(P, np.float64)
+    local_rel = np.empty(3, np.float64)
+    nxy = nbx * nby
+    geometric = 0
+    valid = 0
+    bad_derivative = False
+    nx_lo = mx; nx_hi = float(nx - 1) - mx
+    ny_lo = my; ny_hi = float(ny - 1) - my
+    nz_lo = mz; nz_hi = float(nz - 1) - mz
+    nx_out = float(nx) - 0.5
+    ny_out = float(ny) - 0.5
+    nz_out = float(nz) - 0.5
+    for b in range(b_start, b_end):
+        bz = b // nxy
+        rem = b - bz * nxy
+        by = rem // nbx
+        bx = rem - by * nbx
+        z0 = bz * _BRICK_Z; z1 = min(z0 + _BRICK_Z, dnz)
+        y0 = by * _BRICK_Y; y1 = min(y0 + _BRICK_Y, dny)
+        x0 = bx * _BRICK_X; x1 = min(x0 + _BRICK_X, dnx)
+        safe, lo0, hi0, lo1, hi1, lo2, hi2 = _brick_bounds64(
+            x0, x1, y0, y1, z0, z1, a00, a01, a02, a10, a11, a12, a20, a21, a22, b0, b1, b2
+        )
+        if safe:
+            if hi0 < -0.5 or lo0 >= nx_out or hi1 < -0.5 or lo1 >= ny_out or hi2 < -0.5 or lo2 >= nz_out:
+                continue
+            if lo0 >= nx_lo and hi0 <= nx_hi and lo1 >= ny_lo and hi1 <= ny_hi and lo2 >= nz_lo and hi2 <= nz_hi:
+                if is_affine_plan:
+                    bv, bd = _deriv_brick_affine12_64(
+                        data_flat, stride_z, stride_y, zero_flat, has_zero, zero_in_range,
+                        fixed_bins, dnx, dny, x0, x1, y0, y1, z0, z1,
+                        a00, a01, a02, a10, a11, a12, a20, a21, a22, b0, b1, b2,
+                        da00, da01, da02, da03, da10, da11, da12, da13, da20, da21, da22, da23,
+                        s00, s10, s20, s01, s11, s21, s02, s12, s22, inv_sp0, inv_sp1, inv_sp2,
+                        bins, moving_min, moving_max, inv_width, moving_norm_min,
+                        pgrad, joint, counts, derivative, zero_counts,
+                    )
+                    valid += bv; geometric += (z1 - z0) * (y1 - y0) * (x1 - x0); bad_derivative |= bd
+                    continue
+                if is_rigid_unit_t:
+                    bv, bd = _deriv_brick_rigid6_64(
+                        data_flat, stride_z, stride_y, zero_flat, has_zero, zero_in_range,
+                        fixed_bins, dnx, dny, x0, x1, y0, y1, z0, z1,
+                        a00, a01, a02, a10, a11, a12, a20, a21, a22, b0, b1, b2,
+                        da00, da01, da02, da03, da10, da11, da12, da13, da20, da21, da22, da23,
+                        s00, s10, s20, s01, s11, s21, s02, s12, s22, inv_sp0, inv_sp1, inv_sp2,
+                        linear_derivatives, translation_derivatives,
+                        bins, moving_min, moving_max, inv_width, moving_norm_min,
+                        pgrad, joint, counts, derivative, zero_counts,
+                    )
+                    valid += bv; geometric += (z1 - z0) * (y1 - y0) * (x1 - x0); bad_derivative |= bd
+                    continue
+        for z in range(z0, z1):
+            zix = b0 + a02 * z; ziy = b1 + a12 * z; ziz = b2 + a22 * z
+            zlr0 = da03 + da02 * z; zlr1 = da13 + da12 * z; zlr2 = da23 + da22 * z
+            z_off = z * plane
+            for y in range(y0, y1):
+                rix0 = zix + a01 * y; riy0 = ziy + a11 * y; riz0 = ziz + a21 * y
+                rlr0 = zlr0 + da01 * y; rlr1 = zlr1 + da11 * y; rlr2 = zlr2 + da21 * y
+                row_n = z_off + y * dnx
+                for x in range(x0, x1):
+                    ix = rix0 + a00 * x
+                    iy = riy0 + a10 * x
+                    iz = riz0 + a20 * x
+                    if nx_lo <= ix <= nx_hi and ny_lo <= iy <= ny_hi and nz_lo <= iz <= nz_hi:
+                        bx_ = _fast_floor64(ix); by_ = _fast_floor64(iy); bz_ = _fast_floor64(iz)
+                        idx00 = bz_ * stride_z + by_ * stride_y + bx_
+                        geometric += 1
+                        if has_zero and zero_flat[idx00]:
+                            if zero_in_range:
+                                zero_counts[int(fixed_bins[row_n + x])] += 1
+                                valid += 1
+                            continue
+                        pixel = _linear_idx_interior64(data_flat, idx00, stride_z, stride_y, ix - bx_, iy - by_, iz - bz_)
+                        if pixel < moving_min or pixel > moving_max:
+                            continue
+                        fb = int(fixed_bins[row_n + x])
+                        g0, g1, g2 = _gradient_idx_interior64(
+                            data_flat, stride_z, stride_y, idx00, ix - bx_, iy - by_, iz - bz_,
+                            inv_sp0, inv_sp1, inv_sp2,
+                            s00, s10, s20, s01, s11, s21, s02, s12, s22,
+                        )
+                        skip_zero = (g0 == 0.0 and g1 == 0.0 and g2 == 0.0)
+                        if not skip_zero:
+                            lr0 = rlr0 + da00 * x; lr1 = rlr1 + da10 * x; lr2 = rlr2 + da20 * x
+                            if is_affine_plan:
+                                pgrad[0] = g0 * lr0; pgrad[1] = g0 * lr1; pgrad[2] = g0 * lr2
+                                pgrad[3] = g1 * lr0; pgrad[4] = g1 * lr1; pgrad[5] = g1 * lr2
+                                pgrad[6] = g2 * lr0; pgrad[7] = g2 * lr1; pgrad[8] = g2 * lr2
+                                pgrad[9] = g0;       pgrad[10] = g1;      pgrad[11] = g2
+                                if not (abs(g0) < 1e150 and abs(g1) < 1e150 and abs(g2) < 1e150):
+                                    for p in range(12):
+                                        if not math.isfinite(pgrad[p]):
+                                            bad_derivative = True
+                            else:
+                                grad[0] = g0; grad[1] = g1; grad[2] = g2
+                                local_rel[0] = lr0; local_rel[1] = lr1; local_rel[2] = lr2
+                                for p in range(P):
+                                    total = 0.0
+                                    for c in range(3):
+                                        sp = translation_derivatives[p, c]
+                                        for j in range(3):
+                                            sp += linear_derivatives[p, c, j] * local_rel[j]
+                                        total += grad[c] * sp
+                                    pgrad[p] = total
+                                    if not math.isfinite(total):
+                                        bad_derivative = True
+                        term = pixel * inv_width - moving_norm_min
+                        mbin = min(max(int(term), 2), bins - 3)
+                        f = term - mbin
+                        counts[fb] += 1
+                        valid += 1
+                        if 0.0 <= f < 1.0:
+                            w0, w1, w2, w3, dw0, dw1, dw2, dw3 = _bspline_val_and_deriv4_64(f)
+                            parzen_value_add4_f64(joint, fb, mbin, w0, w1, w2, w3)
+                            if not skip_zero:
+                                if P == 12:
+                                    derivative_add_slots4_p12_f64(derivative, pgrad, fb, mbin, dw0, dw1, dw2, dw3)
+                                else:
+                                    derivative_add_slots4_p6_f64(derivative, pgrad, fb, mbin, dw0, dw1, dw2, dw3)
+                        else:
+                            for j in range(mbin - 1, mbin + 3):
+                                arg = j - term
+                                joint[fb, j] += cubic_bspline(arg)
+                                if not skip_zero:
+                                    dw = cubic_bspline_derivative(arg)
+                                    for p in range(P):
+                                        derivative[fb, j, p] += pgrad[p] * dw
+                        continue
+                    if inside(ix, iy, iz, nx, ny, nz):
+                        fb = int(fixed_bins[row_n + x])
+                        if has_zero:
+                            ix_ = int(math.floor(ix)); iy_ = int(math.floor(iy)); iz_ = int(math.floor(iz))
+                            if 0 <= ix_ < nx - 1 and 0 <= iy_ < ny - 1 and 0 <= iz_ < nz - 1 and zero_support[iz_, iy_, ix_]:
+                                geometric += 1
+                                if zero_in_range:
+                                    zero_counts[fb] += 1
+                                    valid += 1
+                                continue
+                        pixel = linear_value(data, ix, iy, iz)
+                        geometric += 1
+                        if pixel < moving_min or pixel > moving_max:
+                            continue
+                        _gradient_fast64(data, ix, iy, iz, inv_spacing, shift, nx, ny, nz, grad)
+                        lr0 = rlr0 + da00 * x; lr1 = rlr1 + da10 * x; lr2 = rlr2 + da20 * x
+                        local_rel[0] = lr0; local_rel[1] = lr1; local_rel[2] = lr2
+                        skip_zero = (grad[0] == 0.0 and grad[1] == 0.0 and grad[2] == 0.0)
+                        if not skip_zero:
+                            for p in range(P):
+                                kind = jacobian_plan[p, 0]
+                                if kind == 1:
+                                    total = grad[jacobian_plan[p, 1]] * local_rel[jacobian_plan[p, 2]]
+                                elif kind == 2:
+                                    total = grad[jacobian_plan[p, 1]]
+                                elif kind == 3:
+                                    col = jacobian_plan[p, 2]
+                                    coord = local_rel[col]
+                                    total = 0.0
+                                    for c in range(3):
+                                        total += grad[c] * (linear_derivatives[p, c, col] * coord)
+                                elif kind == 4:
+                                    total = 0.0
+                                    for c in range(3):
+                                        total += grad[c] * translation_derivatives[p, c]
+                                else:
+                                    total = 0.0
+                                    for c in range(3):
+                                        sp = translation_derivatives[p, c]
+                                        for j in range(3):
+                                            sp += linear_derivatives[p, c, j] * local_rel[j]
+                                        total += grad[c] * sp
+                                pgrad[p] = total
+                                if not math.isfinite(total):
+                                    bad_derivative = True
+                        term = pixel / moving_width - moving_norm_min
+                        mbin = min(max(int(term), 2), bins - 3)
+                        counts[fb] += 1
+                        valid += 1
+                        _parzen_deriv_add64(joint, derivative, fb, mbin, term, skip_zero, P, pgrad)
+    if has_zero and zero_in_range:
+        for fb in range(bins):
+            zc = zero_counts[fb]
+            if zc > 0:
+                counts[fb] += zc
+                cnt_f = float(zc)
+                for slot in range(4):
+                    joint[fb, zero_mbin - 1 + slot] += cnt_f * zero_weights[slot]
+    return geometric, valid, bad_derivative
+
+
+@njit(cache=True, fastmath=False, parallel=True)
+def _stream_mattes64_bricks_kernel(
+    data, data_flat, fixed_bins, dnz, dny, dnx, da, a_idx, b_idx,
+    inv_spacing, shift, mx, my, mz,
+    bins, moving_min, moving_max, moving_width, inv_width, moving_norm_min,
+    is_deriv, dcenter, linear_derivatives, translation_derivatives,
+    zero_support, zero_flat, parallel, chunks,
+    partial_joint, partial_counts, partial_derivative, sizes, flags,
+):
+    zero_in_range, zero_mbin, zero_weights = _zero_bin_info64(bins, moving_min, moving_max)
+    nbx = (dnx + _BRICK_X - 1) // _BRICK_X
+    nby = (dny + _BRICK_Y - 1) // _BRICK_Y
+    nbz = (dnz + _BRICK_Z - 1) // _BRICK_Z
+    n_bricks = nbx * nby * nbz
+    if is_deriv:
+        jplan = _jacobian_plan64(linear_derivatives, translation_derivatives)
+        P = linear_derivatives.shape[0]
+        is_affine_plan = False
+        if P == 12:
+            ok = True
+            for p in range(9):
+                if jplan[p, 0] != 1 or jplan[p, 1] != (p // 3) or jplan[p, 2] != (p % 3):
+                    ok = False
+                    break
+            if ok:
+                for p in range(9, 12):
+                    if jplan[p, 0] != 2 or jplan[p, 1] != (p - 9):
+                        ok = False
+                        break
+            is_affine_plan = ok
+        is_rigid_unit_t = (
+            P == 6
+            and jplan[3, 0] == 2 and jplan[3, 1] == 0
+            and jplan[4, 0] == 2 and jplan[4, 1] == 1
+            and jplan[5, 0] == 2 and jplan[5, 1] == 2
+        )
+        if parallel:
+            for task in prange(chunks):
+                ch = np.int64(task)
+                b_start = (ch * n_bricks) // chunks
+                b_end = ((ch + 1) * n_bricks) // chunks
+                g, v, bd = _deriv_chunk_bricks64(
+                    data, data_flat, fixed_bins, dnz, dny, dnx, da, a_idx, b_idx,
+                    inv_spacing, shift, mx, my, mz,
+                    bins, moving_min, moving_max, moving_width, inv_width, moving_norm_min,
+                    dcenter, linear_derivatives, translation_derivatives, jplan,
+                    is_affine_plan, is_rigid_unit_t,
+                    zero_support, zero_flat, zero_in_range, zero_mbin, zero_weights,
+                    b_start, b_end, nbx, nby,
+                    partial_joint[ch], partial_counts[ch], partial_derivative[ch, :, :, :P],
+                )
+                sizes[ch, 0] = g; sizes[ch, 1] = v
+                flags[ch, 0] = False; flags[ch, 1] = False; flags[ch, 2] = bd
+        else:
+            for ch in range(chunks):
+                b_start = (ch * n_bricks) // chunks
+                b_end = ((ch + 1) * n_bricks) // chunks
+                g, v, bd = _deriv_chunk_bricks64(
+                    data, data_flat, fixed_bins, dnz, dny, dnx, da, a_idx, b_idx,
+                    inv_spacing, shift, mx, my, mz,
+                    bins, moving_min, moving_max, moving_width, inv_width, moving_norm_min,
+                    dcenter, linear_derivatives, translation_derivatives, jplan,
+                    is_affine_plan, is_rigid_unit_t,
+                    zero_support, zero_flat, zero_in_range, zero_mbin, zero_weights,
+                    b_start, b_end, nbx, nby,
+                    partial_joint[ch], partial_counts[ch], partial_derivative[ch, :, :, :P],
+                )
+                sizes[ch, 0] = g; sizes[ch, 1] = v
+                flags[ch, 0] = False; flags[ch, 1] = False; flags[ch, 2] = bd
+    else:
+        P = 0
+        if parallel:
+            for task in prange(chunks):
+                ch = np.int64(task)
+                b_start = (ch * n_bricks) // chunks
+                b_end = ((ch + 1) * n_bricks) // chunks
+                g, v = _value_chunk_bricks64(
+                    data, data_flat, fixed_bins, dnz, dny, dnx, a_idx, b_idx,
+                    bins, moving_min, moving_max, moving_width, inv_width, moving_norm_min,
+                    zero_support, zero_flat, zero_in_range, zero_mbin, zero_weights,
+                    b_start, b_end, nbx, nby,
+                    partial_joint[ch], partial_counts[ch],
+                )
+                sizes[ch, 0] = g; sizes[ch, 1] = v
+                flags[ch, 0] = False; flags[ch, 1] = False; flags[ch, 2] = False
+        else:
+            for ch in range(chunks):
+                b_start = (ch * n_bricks) // chunks
+                b_end = ((ch + 1) * n_bricks) // chunks
+                g, v = _value_chunk_bricks64(
+                    data, data_flat, fixed_bins, dnz, dny, dnx, a_idx, b_idx,
+                    bins, moving_min, moving_max, moving_width, inv_width, moving_norm_min,
+                    zero_support, zero_flat, zero_in_range, zero_mbin, zero_weights,
+                    b_start, b_end, nbx, nby,
+                    partial_joint[ch], partial_counts[ch],
+                )
+                sizes[ch, 0] = g; sizes[ch, 1] = v
+                flags[ch, 0] = False; flags[ch, 1] = False; flags[ch, 2] = False
+
+    geometric = 0
+    valid = 0
+    bad_derivative = False
+    for ch in range(chunks):
+        geometric += sizes[ch, 0]
+        valid += sizes[ch, 1]
+        bad_derivative |= flags[ch, 2]
+
+    joint = np.zeros((bins, bins), np.float64)
+    fixed_pdf = np.zeros(bins, np.float64)
+    pdf_derivatives = np.zeros((bins, bins, P), np.float64)
+    if parallel:
+        for task in prange(bins):
+            fb = np.int64(task)
+            c = 0
+            jc = np.zeros(bins, np.float64)
+            for ch in range(chunks):
+                c += partial_counts[ch, fb]
+                for j in range(bins):
+                    joint[fb, j], jc[j] = _merge_add64(joint[fb, j], jc[j], partial_joint[ch, fb, j])
+            fixed_pdf[fb] = float(c)
+            for j in range(bins):
+                joint[fb, j] += jc[j]
+            if is_deriv:
+                dc = np.zeros((bins, P), np.float64)
+                for ch in range(chunks):
+                    for j in range(bins):
+                        for p in range(P):
+                            pdf_derivatives[fb, j, p], dc[j, p] = _merge_add64(
+                                pdf_derivatives[fb, j, p], dc[j, p], partial_derivative[ch, fb, j, p]
+                            )
+                for j in range(bins):
+                    for p in range(P):
+                        pdf_derivatives[fb, j, p] += dc[j, p]
+    else:
+        for fb in range(bins):
+            c = 0
+            jc = np.zeros(bins, np.float64)
+            for ch in range(chunks):
+                c += partial_counts[ch, fb]
+                for j in range(bins):
+                    joint[fb, j], jc[j] = _merge_add64(joint[fb, j], jc[j], partial_joint[ch, fb, j])
+            fixed_pdf[fb] = float(c)
+            for j in range(bins):
+                joint[fb, j] += jc[j]
+            if is_deriv:
+                dc = np.zeros((bins, P), np.float64)
+                for ch in range(chunks):
+                    for j in range(bins):
+                        for p in range(P):
+                            pdf_derivatives[fb, j, p], dc[j, p] = _merge_add64(
+                                pdf_derivatives[fb, j, p], dc[j, p], partial_derivative[ch, fb, j, p]
+                            )
+                for j in range(bins):
+                    for p in range(P):
+                        pdf_derivatives[fb, j, p] += dc[j, p]
+    return joint, fixed_pdf, pdf_derivatives, valid, geometric, False, False, bad_derivative
+
+
 @njit(cache=True, fastmath=False, parallel=True)
 def _stream_mattes64_kernel(
     data, points, use_dense, use_merged_affine, fast_delta, dnz, dny, dnx, da, a_idx, b_idx,
@@ -1726,7 +2610,7 @@ def stream_evaluate_linear_mattes64(
     fixed_values, fixed_bins, bins, moving_range,
     *,
     dense_shape=None, dense_affine=None, zero_support=None, workspace=None,
-    fixed_values_finite=False,
+    fixed_values_finite=False, moving_data_finite=False,
     derivative_center=None, linear_derivatives=None, translation_derivatives=None,
 ):
     """Single-pass streaming FP64 Mattes evaluation without volume-sized intermediates."""
@@ -1768,16 +2652,48 @@ def stream_evaluate_linear_mattes64(
     dl = np.ascontiguousarray(linear_derivatives, dtype=np.float64) if is_deriv else _EMPTY_DERIV_LIN
     dt = np.ascontiguousarray(translation_derivatives, dtype=np.float64) if is_deriv else _EMPTY_DERIV_TR
 
-    joint, fixed_pdf, pdf_derivatives, valid, geometric, bad_mapped, bad_values, bad_derivative = _stream_mattes64_kernel(
-        data, points, use_dense, use_merged_affine, fast_delta, dnz, dny, dnx, da, a_idx, b_idx,
-        lin_m, ctr_v, tr_v,
-        origin, inverse_linear, half_spacing, inv_spacing, shift,
-        fixed_values, fixed_bins, bool(fixed_values_finite), int(bins), float(moving_range[0]), float(moving_range[1]),
-        is_deriv, dc, dl, dt,
-        zs, parallel, workspace.block, workspace.chunks,
-        workspace.partial_joint, workspace.partial_counts, workspace.partial_derivative,
-        workspace.sizes, workspace.flags,
+    mmin = float(moving_range[0])
+    mmax = float(moving_range[1])
+    moving_width = (mmax - mmin) / (int(bins) - 4)
+    inv_width = 1.0 / moving_width
+    moving_norm_min = mmin / moving_width - 2.0
+    brick_ok = (
+        use_dense and use_merged_affine and moving_data_finite and fixed_values_finite
+        and data.flags.c_contiguous and math.isfinite(inv_width) and math.isfinite(moving_norm_min)
+        and (not is_deriv or (
+            fast_delta and parameters in (6, 12)
+            and np.isfinite(shift).all() and np.isfinite(inv_spacing).all()
+            and np.isfinite(dl).all() and np.isfinite(dt).all()
+            and np.max(np.abs(dl)) <= 1e50 and np.max(np.abs(dt)) <= 1e50
+            and np.isfinite(da).all() and np.isfinite(dc).all()
+            and np.max(np.abs(da[:3, 3])) <= 1e50 and np.max(np.abs(dc)) <= 1e50
+            and np.max(np.abs(da[:3, :3])) <= 1e20 and max(dnx, dny, dnz) <= 100000
+        ))
     )
+    if brick_ok:
+        mx = float(np.max(np.abs(shift[0]))) + 2.0
+        my = float(np.max(np.abs(shift[1]))) + 2.0
+        mz = float(np.max(np.abs(shift[2]))) + 2.0
+        joint, fixed_pdf, pdf_derivatives, valid, geometric, bad_mapped, bad_values, bad_derivative = _stream_mattes64_bricks_kernel(
+            data, data.ravel(), fixed_bins, dnz, dny, dnx, da, a_idx, b_idx,
+            inv_spacing, shift, mx, my, mz,
+            int(bins), mmin, mmax, moving_width, inv_width, moving_norm_min,
+            is_deriv, dc, dl, dt,
+            zs, zs.ravel(), parallel, workspace.chunks,
+            workspace.partial_joint, workspace.partial_counts, workspace.partial_derivative,
+            workspace.sizes, workspace.flags,
+        )
+    else:
+        joint, fixed_pdf, pdf_derivatives, valid, geometric, bad_mapped, bad_values, bad_derivative = _stream_mattes64_kernel(
+            data, points, use_dense, use_merged_affine, fast_delta, dnz, dny, dnx, da, a_idx, b_idx,
+            lin_m, ctr_v, tr_v,
+            origin, inverse_linear, half_spacing, inv_spacing, shift,
+            fixed_values, fixed_bins, bool(fixed_values_finite), int(bins), mmin, mmax,
+            is_deriv, dc, dl, dt,
+            zs, parallel, workspace.block, workspace.chunks,
+            workspace.partial_joint, workspace.partial_counts, workspace.partial_derivative,
+            workspace.sizes, workspace.flags,
+        )
     if bad_mapped:
         raise ValueError("Points must be finite (..., 3) physical or index coordinates")
     if bad_values:
